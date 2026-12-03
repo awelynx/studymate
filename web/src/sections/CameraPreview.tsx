@@ -82,9 +82,11 @@ export function CameraPreview({ camera, inline = false }: { camera: Device | und
   const [attempt, setAttempt] = useState(0);
   const [phase, setPhase] = useState<PreviewPhase>("off");
   const [code, setCode] = useState<string | null>(null);
-  const online = camera?.status === "online";
   const stopOnTerminal = useRef<((status: RelayStatus) => void) | null>(null);
-  const { status: relay, silent } = useRelayStatus(enabled, stopOnTerminal);
+  const { status: relay, silent } = useRelayStatus(
+    enabled || (camera !== undefined && camera.status !== "unconfigured"), stopOnTerminal,
+  );
+  const online = camera?.status === "online" || (!silent && relay?.status === "streaming");
   const relayRef = useRef(relay);
   relayRef.current = relay;
   const hold = relayHold(relay);
