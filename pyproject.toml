@@ -2,4 +2,10 @@
 name = "studymate"
 version = "0.1.0"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = [
+    "mediapipe>=1.2.3",
+    "numpy>=2.5.5",
+    "opencv-contrib-python>=5.1.0.95",
+    "pynput>=1.8.2",
+    "requests>=2.34.2",
+]

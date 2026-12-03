@@ -7,3 +7,9 @@ __pycache__/
 !.env.example
 data/local/
 traces/
+perception/state.json
+perception/state.tmp
+perception/calibration_profile.json
+perception/target_calibration_profile.json
+perception/evaluation_logs/
+perception/models/
