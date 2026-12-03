@@ -10,7 +10,13 @@ import numpy as np
 from perception.camera import Camera, MJPEGCamera
 from perception.classifier import PROFILE_PATH, ActivityClassifier
 from perception.computer_activity import ComputerActivityMonitor
-from perception.evaluate import EvaluationRecorder
+from perception.evaluate import (
+    EvaluationRecorder,
+    PREP_SECONDS,
+    SAMPLE_SECONDS,
+    nonnegative_seconds,
+    positive_seconds,
+)
 from perception.expression import ExpressionDetector
 from perception.identity import TargetVerifier
 from perception.interface import StatePublisher
@@ -182,6 +188,11 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--camera", type=int, default=0)
     parser.add_argument("--camera-url", type=str, default=None)
+    parser.add_argument("--eval-duration", type=positive_seconds, default=SAMPLE_SECONDS,
+                        help="evaluation sampling window in seconds (default: %(default)s)")
+    parser.add_argument("--eval-prep", type=nonnegative_seconds, default=PREP_SECONDS,
+                        help="evaluation preparation time in seconds (default: %(default)s)")
+    parser.add_argument("--eval-mode", choices=("activity", "expression"), default="activity")
     args = parser.parse_args()
 
     if args.camera_url:
@@ -198,7 +209,7 @@ def main():
         profile_path = PROFILE_PATH.with_name("target_calibration_xiao.json")
     classifier = ActivityClassifier(profile_path=profile_path)
     vision_baseline = ActivityClassifier(profile_path=profile_path)
-    recorder = EvaluationRecorder()
+    recorder = EvaluationRecorder(args.eval_mode, args.eval_duration, args.eval_prep)
     smoother = ActivitySmoother()
     publisher = StatePublisher()
     expression_detector = ExpressionDetector()
@@ -233,7 +244,7 @@ def main():
                     smoother.reset()
                     vision_baseline.reset()
                     expression_detector.reset()
-                    recorder.cancel()
+                    recorder.cancel("camera_disconnected")
 
                     camera_lost = True
 
@@ -355,6 +366,7 @@ def main():
             }
 
             now = time.monotonic()
+            recorder.finish_if_due(now)
 
             if now - last_print >= 1:
                 state = publisher.build_state(
@@ -377,8 +389,10 @@ def main():
                 if verifier.enrolled:
                     recorder.record(
                         output=output,
+                        state=state,
                         vision_only=vision_prediction["activity"],
                         latency_ms=latency,
+                        now=now,
                     )
                 last_print = now
 
@@ -422,7 +436,7 @@ def main():
                 f"Samples: {len(verifier.references)}",
                 "E: Enroll  R: Reset  Q: Quit",
                 recorder.status(),
-                "1-6: Evaluate  0: Stop",
+                f"1-{len(recorder.scenarios)}: Evaluate {args.eval_mode}  0: Stop",
             ]
 
             for i, line in enumerate(lines):
@@ -450,7 +464,7 @@ def main():
                     classifier.reset()
                     smoother.reset()
                     vision_baseline.reset()
-                    recorder.cancel()
+                    recorder.cancel("reenrolled")
                     expression_detector.reset()
 
             elif key == ord("r"):
@@ -460,10 +474,10 @@ def main():
                 classifier.reset()
                 smoother.reset()
                 vision_baseline.reset()
-                recorder.cancel()
+                recorder.cancel("reset")
                 expression_detector.reset()
 
-            elif key in range(ord("1"), ord("6") + 1):
+            elif chr(key) in recorder.scenarios:
                 if verifier.enrolled:
                     recorder.start(chr(key))
 
@@ -474,12 +488,15 @@ def main():
                 break
 
     finally:
-        publisher.close()
-        expression_detector.close()
-        verifier.clear()
-        detector.close()
-        camera.release()
-        cv2.destroyAllWindows()
+        try:
+            recorder.cancel("session_ended")
+        finally:
+            publisher.close()
+            expression_detector.close()
+            verifier.clear()
+            detector.close()
+            camera.release()
+            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":
