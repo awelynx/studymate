@@ -1,0 +1,112 @@
+{
+  "selected": [
+    "forest/derived",
+    "xgb/derived"
+  ],
+  "scores": {
+    "xgb/derived": {
+      "runs": {
+        "43": {
+          "test": 0.997,
+          "test_boundary": 0.9635,
+          "test_shift": 0.9945,
+          "test_rare": 0.9716666666666667
+        },
+        "44": {
+          "test": 0.997,
+          "test_boundary": 0.9635,
+          "test_shift": 0.9945,
+          "test_rare": 0.9716666666666667
+        },
+        "45": {
+          "test": 0.997,
+          "test_boundary": 0.9635,
+          "test_shift": 0.9945,
+          "test_rare": 0.9716666666666667
+        },
+        "46": {
+          "test": 0.997,
+          "test_boundary": 0.9635,
+          "test_shift": 0.9945,
+          "test_rare": 0.9716666666666667
+        },
+        "47": {
+          "test": 0.997,
+          "test_boundary": 0.9635,
+          "test_shift": 0.9945,
+          "test_rare": 0.9716666666666667
+        }
+      },
+      "summary": {
+        "test": {
+          "mean": 0.997,
+          "std": 0.0
+        },
+        "test_boundary": {
+          "mean": 0.9635,
+          "std": 0.0
+        },
+        "test_shift": {
+          "mean": 0.9945,
+          "std": 0.0
+        },
+        "test_rare": {
+          "mean": 0.9716666666666667,
+          "std": 0.0
+        }
+      }
+    },
+    "forest/derived": {
+      "runs": {
+        "43": {
+          "test": 0.9925,
+          "test_boundary": 0.959,
+          "test_shift": 0.986,
+          "test_rare": 0.9783333333333334
+        },
+        "44": {
+          "test": 0.992,
+          "test_boundary": 0.9615,
+          "test_shift": 0.986,
+          "test_rare": 0.9733333333333334
+        },
+        "45": {
+          "test": 0.992,
+          "test_boundary": 0.962,
+          "test_shift": 0.9835,
+          "test_rare": 0.975
+        },
+        "46": {
+          "test": 0.9925,
+          "test_boundary": 0.966,
+          "test_shift": 0.9845,
+          "test_rare": 0.9633333333333334
+        },
+        "47": {
+          "test": 0.9925,
+          "test_boundary": 0.9645,
+          "test_shift": 0.9855,
+          "test_rare": 0.9716666666666667
+        }
+      },
+      "summary": {
+        "test": {
+          "mean": 0.9923000000000001,
+          "std": 0.0002449489742783452
+        },
+        "test_boundary": {
+          "mean": 0.9626,
+          "std": 0.0024372115213907937
+        },
+        "test_shift": {
+          "mean": 0.9851,
+          "std": 0.0009695359714832461
+        },
+        "test_rare": {
+          "mean": 0.9723333333333334,
+          "std": 0.005011098792790967
+        }
+      }
+    }
+  }
+}

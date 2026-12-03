@@ -1,0 +1,151 @@
+card,factor,method,condition_before,condition_after,action_before,action_after,changed,direction_matches
+v001,co2,rule,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",silent,ventilate,True,True
+v001,co2,logreg,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",silent,ventilate,True,True
+v001,co2,kev,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",selfcheck,selfcheck,False,False
+v001,energy,rule,"{""energy"": ""none""}","{""energy"": ""low""}",silent,silent,False,
+v001,energy,logreg,"{""energy"": ""none""}","{""energy"": ""low""}",silent,silent,False,
+v001,energy,kev,"{""energy"": ""none""}","{""energy"": ""low""}",selfcheck,selfcheck,False,
+v001,elapsed_min,rule,"{""elapsed_min"": 22}","{""elapsed_min"": 26}",silent,short_rest,True,True
+v001,elapsed_min,logreg,"{""elapsed_min"": 22}","{""elapsed_min"": 26}",silent,silent,False,False
+v001,elapsed_min,kev,"{""elapsed_min"": 22}","{""elapsed_min"": 26}",selfcheck,selfcheck,False,False
+v001,decline_recency,rule,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",silent,silent,False,True
+v001,decline_recency,logreg,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",silent,silent,False,True
+v001,decline_recency,kev,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",selfcheck,selfcheck,False,False
+v001,hist_accept,rule,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",silent,silent,False,True
+v001,hist_accept,logreg,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",silent,silent,False,True
+v001,hist_accept,kev,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",selfcheck,selfcheck,False,True
+v002,co2,rule,"{""co2"": ""high""}","{""co2"": ""high_rising""}",silent,ventilate,True,True
+v002,co2,logreg,"{""co2"": ""high""}","{""co2"": ""high_rising""}",silent,ventilate,True,True
+v002,co2,kev,"{""co2"": ""high""}","{""co2"": ""high_rising""}",selfcheck,selfcheck,False,False
+v002,energy,rule,"{""energy"": ""none""}","{""energy"": ""low""}",silent,silent,False,
+v002,energy,logreg,"{""energy"": ""none""}","{""energy"": ""low""}",silent,silent,False,
+v002,energy,kev,"{""energy"": ""none""}","{""energy"": ""low""}",selfcheck,selfcheck,False,
+v002,elapsed_min,rule,"{""elapsed_min"": 8}","{""elapsed_min"": 46}",silent,ventilate,True,
+v002,elapsed_min,logreg,"{""elapsed_min"": 8}","{""elapsed_min"": 46}",silent,ventilate,True,
+v002,elapsed_min,kev,"{""elapsed_min"": 8}","{""elapsed_min"": 46}",selfcheck,ventilate,True,
+v002,decline_recency,rule,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",silent,silent,False,True
+v002,decline_recency,logreg,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",silent,silent,False,True
+v002,decline_recency,kev,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",selfcheck,selfcheck,False,False
+v002,hist_accept,rule,"{""hist_accept"": ""none""}","{""hist_accept"": ""low""}",silent,silent,False,
+v002,hist_accept,logreg,"{""hist_accept"": ""none""}","{""hist_accept"": ""low""}",silent,ventilate,True,
+v002,hist_accept,kev,"{""hist_accept"": ""none""}","{""hist_accept"": ""low""}",selfcheck,selfcheck,False,
+v004,co2,rule,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",silent,ventilate,True,True
+v004,co2,logreg,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",silent,ventilate,True,True
+v004,co2,kev,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",selfcheck,ventilate,True,True
+v004,energy,rule,"{""energy"": ""ok""}","{""energy"": ""low""}",silent,silent,False,
+v004,energy,logreg,"{""energy"": ""ok""}","{""energy"": ""low""}",silent,silent,False,
+v004,energy,kev,"{""energy"": ""ok""}","{""energy"": ""low""}",selfcheck,short_rest,True,
+v004,elapsed_min,rule,"{""elapsed_min"": 3}","{""elapsed_min"": 26}",silent,short_rest,True,True
+v004,elapsed_min,logreg,"{""elapsed_min"": 3}","{""elapsed_min"": 26}",silent,silent,False,False
+v004,elapsed_min,kev,"{""elapsed_min"": 3}","{""elapsed_min"": 26}",selfcheck,short_rest,True,True
+v004,decline_recency,rule,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",silent,silent,False,True
+v004,decline_recency,logreg,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",silent,silent,False,True
+v004,decline_recency,kev,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",selfcheck,short_rest,True,False
+v004,hist_accept,rule,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",silent,silent,False,True
+v004,hist_accept,logreg,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",silent,silent,False,True
+v004,hist_accept,kev,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",selfcheck,short_rest,True,False
+v006,co2,rule,"{""co2"": ""high_rising""}","{""co2"": ""normal""}",ventilate,silent,True,True
+v006,co2,logreg,"{""co2"": ""high_rising""}","{""co2"": ""normal""}",ventilate,short_rest,True,True
+v006,co2,kev,"{""co2"": ""high_rising""}","{""co2"": ""normal""}",ventilate,selfcheck,True,True
+v006,energy,rule,"{""energy"": ""none""}","{""energy"": ""low""}",ventilate,ventilate,False,
+v006,energy,logreg,"{""energy"": ""none""}","{""energy"": ""low""}",ventilate,ventilate,False,
+v006,energy,kev,"{""energy"": ""none""}","{""energy"": ""low""}",ventilate,ventilate,False,
+v006,elapsed_min,rule,"{""elapsed_min"": 15}","{""elapsed_min"": 26}",ventilate,ventilate,False,
+v006,elapsed_min,logreg,"{""elapsed_min"": 15}","{""elapsed_min"": 26}",ventilate,ventilate,False,
+v006,elapsed_min,kev,"{""elapsed_min"": 15}","{""elapsed_min"": 26}",ventilate,ventilate,False,
+v006,decline_recency,rule,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",ventilate,silent,True,True
+v006,decline_recency,logreg,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",ventilate,silent,True,True
+v006,decline_recency,kev,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",ventilate,ventilate,False,False
+v006,hist_accept,rule,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",ventilate,ventilate,False,
+v006,hist_accept,logreg,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",ventilate,ventilate,False,
+v006,hist_accept,kev,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",ventilate,ventilate,False,
+v011,co2,rule,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",wrapup,ventilate,True,True
+v011,co2,logreg,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",wrapup,wrapup,False,False
+v011,co2,kev,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",short_rest,ventilate,True,True
+v011,energy,rule,"{""energy"": ""low""}","{""energy"": ""ok""}",wrapup,short_rest,True,True
+v011,energy,logreg,"{""energy"": ""low""}","{""energy"": ""ok""}",wrapup,silent,True,False
+v011,energy,kev,"{""energy"": ""low""}","{""energy"": ""ok""}",short_rest,selfcheck,True,False
+v011,elapsed_min,rule,"{""elapsed_min"": 80}","{""elapsed_min"": 24}",wrapup,short_rest,True,True
+v011,elapsed_min,logreg,"{""elapsed_min"": 80}","{""elapsed_min"": 24}",wrapup,silent,True,True
+v011,elapsed_min,kev,"{""elapsed_min"": 80}","{""elapsed_min"": 24}",short_rest,short_rest,False,False
+v011,decline_recency,rule,"{""declines"": 2, ""min_since_decline"": 8}","{""declines"": 2, ""min_since_decline"": 2}",wrapup,silent,True,True
+v011,decline_recency,logreg,"{""declines"": 2, ""min_since_decline"": 8}","{""declines"": 2, ""min_since_decline"": 2}",wrapup,wrapup,False,False
+v011,decline_recency,kev,"{""declines"": 2, ""min_since_decline"": 8}","{""declines"": 2, ""min_since_decline"": 2}",short_rest,short_rest,False,False
+v011,hist_accept,rule,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",wrapup,wrapup,False,
+v011,hist_accept,logreg,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",wrapup,wrapup,False,
+v011,hist_accept,kev,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",short_rest,short_rest,False,
+v014,co2,rule,"{""co2"": ""high_rising""}","{""co2"": ""normal""}",ventilate,silent,True,True
+v014,co2,logreg,"{""co2"": ""high_rising""}","{""co2"": ""normal""}",ventilate,silent,True,True
+v014,co2,kev,"{""co2"": ""high_rising""}","{""co2"": ""normal""}",short_rest,selfcheck,True,False
+v014,energy,rule,"{""energy"": ""none""}","{""energy"": ""low""}",ventilate,ventilate,False,
+v014,energy,logreg,"{""energy"": ""none""}","{""energy"": ""low""}",ventilate,ventilate,False,
+v014,energy,kev,"{""energy"": ""none""}","{""energy"": ""low""}",short_rest,short_rest,False,
+v014,elapsed_min,rule,"{""elapsed_min"": 22}","{""elapsed_min"": 26}",ventilate,ventilate,False,
+v014,elapsed_min,logreg,"{""elapsed_min"": 22}","{""elapsed_min"": 26}",ventilate,ventilate,False,
+v014,elapsed_min,kev,"{""elapsed_min"": 22}","{""elapsed_min"": 26}",short_rest,ventilate,True,
+v014,decline_recency,rule,"{""declines"": 1, ""min_since_decline"": 20}","{""declines"": 1, ""min_since_decline"": 2}",ventilate,silent,True,True
+v014,decline_recency,logreg,"{""declines"": 1, ""min_since_decline"": 20}","{""declines"": 1, ""min_since_decline"": 2}",ventilate,silent,True,True
+v014,decline_recency,kev,"{""declines"": 1, ""min_since_decline"": 20}","{""declines"": 1, ""min_since_decline"": 2}",short_rest,short_rest,False,False
+v014,hist_accept,rule,"{""hist_accept"": ""none""}","{""hist_accept"": ""low""}",ventilate,ventilate,False,
+v014,hist_accept,logreg,"{""hist_accept"": ""none""}","{""hist_accept"": ""low""}",ventilate,ventilate,False,
+v014,hist_accept,kev,"{""hist_accept"": ""none""}","{""hist_accept"": ""low""}",short_rest,short_rest,False,
+v018,co2,rule,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",short_rest,ventilate,True,True
+v018,co2,logreg,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",short_rest,ventilate,True,True
+v018,co2,kev,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",selfcheck,ventilate,True,True
+v018,energy,rule,"{""energy"": ""none""}","{""energy"": ""low""}",short_rest,wrapup,True,True
+v018,energy,logreg,"{""energy"": ""none""}","{""energy"": ""low""}",short_rest,silent,True,False
+v018,energy,kev,"{""energy"": ""none""}","{""energy"": ""low""}",selfcheck,short_rest,True,False
+v018,elapsed_min,rule,"{""elapsed_min"": 80}","{""elapsed_min"": 24}",short_rest,silent,True,True
+v018,elapsed_min,logreg,"{""elapsed_min"": 80}","{""elapsed_min"": 24}",short_rest,silent,True,True
+v018,elapsed_min,kev,"{""elapsed_min"": 80}","{""elapsed_min"": 24}",selfcheck,selfcheck,False,False
+v018,decline_recency,rule,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",short_rest,silent,True,True
+v018,decline_recency,logreg,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",short_rest,short_rest,False,False
+v018,decline_recency,kev,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",selfcheck,short_rest,True,False
+v018,hist_accept,rule,"{""hist_accept"": ""low""}","{""hist_accept"": ""high""}",short_rest,short_rest,False,
+v018,hist_accept,logreg,"{""hist_accept"": ""low""}","{""hist_accept"": ""high""}",short_rest,short_rest,False,
+v018,hist_accept,kev,"{""hist_accept"": ""low""}","{""hist_accept"": ""high""}",selfcheck,selfcheck,False,
+v021,co2,rule,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",short_rest,ventilate,True,True
+v021,co2,logreg,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",short_rest,ventilate,True,True
+v021,co2,kev,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",selfcheck,short_rest,True,False
+v021,energy,rule,"{""energy"": ""low""}","{""energy"": ""ok""}",short_rest,selfcheck,True,
+v021,energy,logreg,"{""energy"": ""low""}","{""energy"": ""ok""}",short_rest,short_rest,False,
+v021,energy,kev,"{""energy"": ""low""}","{""energy"": ""ok""}",selfcheck,selfcheck,False,
+v021,elapsed_min,rule,"{""elapsed_min"": 8}","{""elapsed_min"": 46}",short_rest,wrapup,True,True
+v021,elapsed_min,logreg,"{""elapsed_min"": 8}","{""elapsed_min"": 46}",short_rest,wrapup,True,True
+v021,elapsed_min,kev,"{""elapsed_min"": 8}","{""elapsed_min"": 46}",selfcheck,selfcheck,False,False
+v021,decline_recency,rule,"{""declines"": 1, ""min_since_decline"": 8}","{""declines"": 1, ""min_since_decline"": 2}",short_rest,silent,True,True
+v021,decline_recency,logreg,"{""declines"": 1, ""min_since_decline"": 8}","{""declines"": 1, ""min_since_decline"": 2}",short_rest,silent,True,True
+v021,decline_recency,kev,"{""declines"": 1, ""min_since_decline"": 8}","{""declines"": 1, ""min_since_decline"": 2}",selfcheck,selfcheck,False,False
+v021,hist_accept,rule,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",short_rest,selfcheck,True,True
+v021,hist_accept,logreg,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",short_rest,short_rest,False,True
+v021,hist_accept,kev,"{""hist_accept"": ""high""}","{""hist_accept"": ""low""}",selfcheck,short_rest,True,False
+v023,co2,rule,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",silent,silent,False,True
+v023,co2,logreg,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",silent,ventilate,True,False
+v023,co2,kev,"{""co2"": ""normal""}","{""co2"": ""high_rising""}",selfcheck,ventilate,True,False
+v023,energy,rule,"{""energy"": ""ok""}","{""energy"": ""low""}",silent,silent,False,
+v023,energy,logreg,"{""energy"": ""ok""}","{""energy"": ""low""}",silent,wrapup,True,
+v023,energy,kev,"{""energy"": ""ok""}","{""energy"": ""low""}",selfcheck,short_rest,True,
+v023,elapsed_min,rule,"{""elapsed_min"": 80}","{""elapsed_min"": 24}",silent,silent,False,
+v023,elapsed_min,logreg,"{""elapsed_min"": 80}","{""elapsed_min"": 24}",silent,silent,False,
+v023,elapsed_min,kev,"{""elapsed_min"": 80}","{""elapsed_min"": 24}",selfcheck,selfcheck,False,
+v023,decline_recency,rule,"{""declines"": 1, ""min_since_decline"": 2}","{""declines"": 1, ""min_since_decline"": 8}",silent,short_rest,True,True
+v023,decline_recency,logreg,"{""declines"": 1, ""min_since_decline"": 2}","{""declines"": 1, ""min_since_decline"": 8}",silent,short_rest,True,True
+v023,decline_recency,kev,"{""declines"": 1, ""min_since_decline"": 2}","{""declines"": 1, ""min_since_decline"": 8}",selfcheck,selfcheck,False,False
+v023,hist_accept,rule,"{""hist_accept"": ""none""}","{""hist_accept"": ""low""}",silent,silent,False,
+v023,hist_accept,logreg,"{""hist_accept"": ""none""}","{""hist_accept"": ""low""}",silent,wrapup,True,
+v023,hist_accept,kev,"{""hist_accept"": ""none""}","{""hist_accept"": ""low""}",selfcheck,short_rest,True,
+v026,co2,rule,"{""co2"": ""high_rising""}","{""co2"": ""normal""}",ventilate,short_rest,True,True
+v026,co2,logreg,"{""co2"": ""high_rising""}","{""co2"": ""normal""}",ventilate,short_rest,True,True
+v026,co2,kev,"{""co2"": ""high_rising""}","{""co2"": ""normal""}",ventilate,selfcheck,True,True
+v026,energy,rule,"{""energy"": ""none""}","{""energy"": ""low""}",ventilate,ventilate,False,
+v026,energy,logreg,"{""energy"": ""none""}","{""energy"": ""low""}",ventilate,ventilate,False,
+v026,energy,kev,"{""energy"": ""none""}","{""energy"": ""low""}",ventilate,ventilate,False,
+v026,elapsed_min,rule,"{""elapsed_min"": 65}","{""elapsed_min"": 44}",ventilate,ventilate,False,
+v026,elapsed_min,logreg,"{""elapsed_min"": 65}","{""elapsed_min"": 44}",ventilate,ventilate,False,
+v026,elapsed_min,kev,"{""elapsed_min"": 65}","{""elapsed_min"": 44}",ventilate,selfcheck,True,
+v026,decline_recency,rule,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",ventilate,silent,True,True
+v026,decline_recency,logreg,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",ventilate,ventilate,False,False
+v026,decline_recency,kev,"{""declines"": 0, ""min_since_decline"": null}","{""declines"": 1, ""min_since_decline"": 2}",ventilate,ventilate,False,False
+v026,hist_accept,rule,"{""hist_accept"": ""low""}","{""hist_accept"": ""high""}",ventilate,ventilate,False,
+v026,hist_accept,logreg,"{""hist_accept"": ""low""}","{""hist_accept"": ""high""}",ventilate,ventilate,False,
+v026,hist_accept,kev,"{""hist_accept"": ""low""}","{""hist_accept"": ""high""}",ventilate,ventilate,False,

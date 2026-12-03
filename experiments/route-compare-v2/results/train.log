@@ -1,0 +1,43 @@
+SHA-256 verified: test.jsonl, test_boundary.jsonl, test_rare.jsonl, test_shift.jsonl, train.jsonl, val.jsonl, rubric.py, gen.py
+Class counts: train={'silent': 3227, 'ventilate': 772, 'short_rest': 534, 'wrapup': 240, 'selfcheck': 27} val={'silent': 802, 'ventilate': 199, 'short_rest': 139, 'wrapup': 49, 'selfcheck': 11}
+majority/original: {} val=0.6683, gap=6.0217
+majority/derived: {} val=0.6683, gap=6.0217
+tree_full/original: {'criterion': 'gini'} val=0.9658, gap=0.3546
+tree_full/derived: {'criterion': 'log_loss'} val=0.9933, gap=0.1227
+tree_limited/original: {'max_depth': 12, 'criterion': 'gini'} val=0.9667, gap=0.3369
+tree_limited/derived: {'max_depth': 12, 'criterion': 'log_loss'} val=0.9933, gap=0.1227
+forest/original: {'n_estimators': 100, 'max_depth': 14, 'max_features': 1.0} val=0.9775, gap=0.5331
+forest/derived: {'n_estimators': 100, 'max_depth': 14, 'max_features': 1.0} val=0.9925, gap=0.1227
+xgb/original: {'max_depth': 5, 'n_estimators': 300, 'learning_rate': 0.12, 'min_child_weight': 0} val=0.9900, gap=0.2636
+xgb/derived: {'max_depth': 3, 'n_estimators': 120, 'learning_rate': 0.12, 'min_child_weight': 0} val=0.9983, gap=0.0000
+hist/original: {'max_leaf_nodes': 15, 'max_iter': 120, 'learning_rate': 0.12, 'min_samples_leaf': 15} val=0.9908, gap=0.5955
+hist/derived: {'max_leaf_nodes': 15, 'max_iter': 120, 'learning_rate': 0.12, 'min_samples_leaf': 5} val=0.9933, gap=0.5955
+logreg/original: {'C': 10} val=0.8492, gap=1.9729
+logreg/derived: {'C': 10} val=0.8692, gap=1.6423
+logreg_bins/original: {'n_bins': 10, 'C': 100} val=0.9258, gap=0.7261
+logreg_bins/derived: {'n_bins': 10, 'C': 10} val=0.9392, gap=0.5110
+logreg_pairs/original: {'n_bins': 5, 'C': 100} val=0.9058, gap=1.0344
+logreg_pairs/derived: {'n_bins': 5, 'C': 100} val=0.9325, gap=0.9979
+mlp/original: {'hidden_layer_sizes': (64,), 'alpha': 0.0001} val=0.9383, gap=0.3005
+mlp/derived: {'hidden_layer_sizes': (32,), 'alpha': 0.0001} val=0.9550, gap=0.3986
+Frozen validation choices: primary=xgb/derived, tree=xgb/derived, robustness=['xgb/derived', 'tree_full/derived']
+Refit majority/original: 1 seed(s)
+Refit majority/derived: 1 seed(s)
+Refit tree_full/original: 1 seed(s)
+Refit tree_full/derived: 6 seed(s)
+Refit tree_limited/original: 1 seed(s)
+Refit tree_limited/derived: 1 seed(s)
+Refit forest/original: 1 seed(s)
+Refit forest/derived: 1 seed(s)
+Refit xgb/original: 1 seed(s)
+Refit xgb/derived: 6 seed(s)
+Refit hist/original: 1 seed(s)
+Refit hist/derived: 1 seed(s)
+Refit logreg/original: 1 seed(s)
+Refit logreg/derived: 1 seed(s)
+Refit logreg_bins/original: 1 seed(s)
+Refit logreg_bins/derived: 1 seed(s)
+Refit logreg_pairs/original: 1 seed(s)
+Refit logreg_pairs/derived: 1 seed(s)
+Refit mlp/original: 1 seed(s)
+Refit mlp/derived: 1 seed(s)

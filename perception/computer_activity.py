@@ -1,9 +1,14 @@
 
 import ctypes
-import time
 import json
+import re
+import subprocess
+import sys
+import time
 
 from ctypes import wintypes
+
+ACTIVE_THRESHOLD_SECONDS = 5.0
 
 
 class LASTINPUTINFO(ctypes.Structure):
@@ -15,8 +20,15 @@ class LASTINPUTINFO(ctypes.Structure):
 
 class ComputerActivityMonitor:
 
-    def __init__(self, active_threshold=5.0):
+    def __init__(self, active_threshold=ACTIVE_THRESHOLD_SECONDS):
         self.active_threshold = active_threshold
+        self.platform = sys.platform
+
+        if self.platform == "darwin":
+            self.next_idle_read = float("-inf")
+            self.cached_idle_seconds = None
+        if self.platform != "win32":
+            return
 
         self.user32 = ctypes.windll.user32
         self.kernel32 = ctypes.windll.kernel32
@@ -31,6 +43,11 @@ class ComputerActivityMonitor:
         )
 
     def get_idle_seconds(self):
+        if self.platform == "darwin":
+            return self.get_macos_idle_seconds()
+        if self.platform != "win32":
+            return None
+
         success = self.user32.GetLastInputInfo(
             ctypes.byref(self.info)
         )
@@ -45,6 +62,33 @@ class ComputerActivityMonitor:
         ) & 0xFFFFFFFF
 
         return elapsed_ms / 1000.0
+
+    def get_macos_idle_seconds(self):
+        now = time.monotonic()
+        if now < self.next_idle_read:
+            return self.cached_idle_seconds
+
+        self.next_idle_read = now + 1
+        self.cached_idle_seconds = None
+        try:
+            result = subprocess.run(
+                ["/usr/sbin/ioreg", "-r", "-c", "IOHIDSystem", "-d", "1"],
+                capture_output=True,
+                encoding="utf-8",
+                errors="replace",
+                check=True,
+                timeout=1,
+            )
+            match = re.search(
+                r'^[ |\t]*"HIDIdleTime"[ \t]*=[ \t]*([0-9]+)[ \t]*$',
+                result.stdout,
+                re.MULTILINE,
+            )
+            if match:
+                self.cached_idle_seconds = int(match.group(1)) / 1_000_000_000
+        except (OSError, subprocess.SubprocessError, ValueError, OverflowError):
+            pass
+        return self.cached_idle_seconds
 
     def snapshot(self):
         idle = self.get_idle_seconds()

@@ -1,0 +1,4 @@
+Input hashes match. Seven methods, 600 OOF rows, 50 shared folds, and every fold confusion matrix verified.
+Second cross-validation run reproduced metrics.json, predictions.csv and sensitivity.csv exactly (CSV line endings normalized).
+150 paired sensitivity records and all Kev probability distributions verified. Four report tables/blocks match regenerated output.
+Sparse checkout replay exactly reproduced all 115 scored actions and probability vectors (60 originals, 50 perturbations, 5 repeats).

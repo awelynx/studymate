@@ -1,11 +1,18 @@
 import json
 import os
+from contextlib import suppress
 from datetime import datetime, timezone
 from pathlib import Path
+from tempfile import NamedTemporaryFile
+
+
+STATE_PATH_ENV = "STUDYMATE_PERCEPTION_STATE_PATH"
 
 
 class StatePublisher:
     def __init__(self, path=None):
+        if path is None:
+            path = os.environ.get(STATE_PATH_ENV) or None
         self.path = (
             Path(path)
             if path is not None
@@ -36,17 +43,26 @@ class StatePublisher:
         }
 
     def publish(self, state):
-        temp_path = self.path.with_suffix(".tmp")
+        temp_path = None
         try:
-            temp_path.write_text(json.dumps(state, indent=2), encoding="utf-8")
+            with NamedTemporaryFile(
+                mode="w", encoding="utf-8", dir=self.path.parent,
+                prefix=f".{self.path.name}.", suffix=".tmp", delete=False,
+            ) as temp:
+                temp_path = Path(temp.name)
+                temp.write(json.dumps(state, indent=2))
             os.replace(temp_path, self.path)
             return True
         except OSError as error:
             print("State publishing failed:", error)
             return False
+        finally:
+            if temp_path is not None:
+                with suppress(OSError):
+                    temp_path.unlink(missing_ok=True)
 
-    def close(self):
-        self.publish({
+    def publish_offline(self, reason, **source_fields):
+        return self.publish({
             "schema_version": 1,
             "source": "studymate_perception",
             "online": False,
@@ -60,8 +76,12 @@ class StatePublisher:
             "computer_signal_valid": False,
             "recent_input": None,
             "idle_seconds": None,
-            "reason": "session_ended",
+            "reason": reason,
             "expression_valid": False,
             "facial_expression": "unknown",
             "robot_expression_hint": "standby",
+            **source_fields,
         })
+
+    def close(self, **source_fields):
+        self.publish_offline("session_ended", **source_fields)

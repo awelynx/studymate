@@ -1,0 +1,14 @@
+1226820	$route_tmp/compare-env
+1767020	$route_tmp/hf-cache
+48	$route_tmp/kev-replay
+2068272	$route_tmp/kev-source
+2752	$route_tmp/kev-sparse-check
+604	$route_tmp/replay
+356	$route_tmp/smoke
+440	$route_tmp/tab-smoke
+28860	$route_tmp/tabpfn-weights
+2096360	$route_tmp/uv-cache
+1117552	$route_tmp/kev-source/.venv
+12	experiments/route-compare/__pycache__
+7191532	$route_tmp
+Verified that the listed temporary tree and experiment __pycache__ were removed.

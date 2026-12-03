@@ -1,0 +1,1 @@
+{"type":"PersonSignal","event_id":"muyun-1733176800000-1","source":"muyun","ts_ms":1733176800000,"data_origin":"real","label":"paper_study","probs":{"paper_study":0.93,"screen_study":0.04,"natural_pause":0.02,"away":0.01},"quality":0.94}

@@ -1,7 +1,10 @@
 
 import argparse
 import json
+import math
 import time
+from pathlib import Path
+from queue import Empty, Queue
 from types import SimpleNamespace
 
 import cv2
@@ -13,10 +16,16 @@ from perception.computer_activity import ComputerActivityMonitor
 from perception.evaluate import EvaluationRecorder
 from perception.expression import ExpressionDetector
 from perception.identity import TargetVerifier
-from perception.interface import StatePublisher
+from perception.interface import STATE_PATH_ENV, StatePublisher
+from perception.local_preview import LocalPerceptionServer
+from perception.managed import is_managed
 from perception.smoothing import ActivitySmoother
+from perception.uncalibrated import DEFAULT_IDLE_SECONDS, UncalibratedFallback
 from perception.vision import VisionDetector
 from perception.features import FeatureExtractor
+from perception.video_sources import SourceControls, VideoCapture, draw_source_label, load_sources, open_input
+
+NO_COMPUTER_INPUT = {"computer_signal_valid": False, "recent_input": None, "idle_seconds": None}
 
 
 class TargetPoseTracker:
@@ -118,8 +127,9 @@ class TargetPoseTracker:
                 return True
         return False
 
-    def update(self, pose_result, identity, faces, frame_shape):
-        now = time.monotonic()
+    def update(self, pose_result, identity, faces, frame_shape, *, now=None):
+        if now is None:
+            now = time.monotonic()
         if identity["status"] == "matched":
             target = self.associate(pose_result, identity["target_bbox"], frame_shape)
             if target is None:
@@ -178,34 +188,151 @@ class TargetPoseTracker:
         return target, "tracked"
 
 
-def main():
-    parser = argparse.ArgumentParser()
-    parser.add_argument("--camera", type=int, default=0)
-    args = parser.parse_args()
+def port_number(value):
+    port = int(value)
+    if not 1 <= port <= 65535:
+        raise argparse.ArgumentTypeError("port must be between 1 and 65535")
+    return port
 
-    camera = Camera(camera_id=args.camera)
+
+def parse_args(argv=None):
+    parser = argparse.ArgumentParser()
+    source = parser.add_mutually_exclusive_group()
+    source.add_argument("--camera", type=int, metavar="N", help="camera:N (default: camera:0)")
+    source.add_argument("--source", help="source id, camera:N, file:PATH, or http:URL")
+    parser.add_argument("--sources-config", type=Path, metavar="PATH", help="TOML video source configuration")
+    parser.add_argument("--uncalibrated-fallback", action=argparse.BooleanOptionalAction, default=True)
+    parser.add_argument("--uncalibrated-idle-seconds", type=float, default=DEFAULT_IDLE_SECONDS)
+    parser.add_argument(
+        "--state-path", type=Path, metavar="PATH",
+        help=f"snapshot path (default: ${STATE_PATH_ENV} or perception/state.json)",
+    )
+    listener = parser.add_mutually_exclusive_group()
+    listener.add_argument(
+        "--preview-port", type=port_number, metavar="PORT",
+        help="enable MJPEG at http://127.0.0.1:PORT/preview.mjpg (off by default)",
+    )
+    listener.add_argument(
+        "--control-port", type=port_number, metavar="PORT",
+        help="enable loopback controls without video (requires --no-window)",
+    )
+    parser.add_argument(
+        "--no-window", action="store_true",
+        help=(
+            "disable the OpenCV window and its keyboard shortcuts; use Ctrl+C to quit. "
+            "Requires --preview-port or --control-port for POST /control/enroll, "
+            "/control/reset, /control/evaluation/{1-6}, and /control/evaluation/stop."
+        ),
+    )
+    args = parser.parse_args(argv)
+    if args.no_window and not (args.preview_port or args.control_port):
+        parser.error("--no-window requires --preview-port or --control-port")
+    if args.control_port and not args.no_window:
+        parser.error("--control-port requires --no-window")
+    if args.camera is not None and args.camera < 0:
+        parser.error("--camera must be nonnegative")
+    if not math.isfinite(args.uncalibrated_idle_seconds) or args.uncalibrated_idle_seconds <= 0:
+        parser.error("--uncalibrated-idle-seconds must be finite and positive")
+    try:
+        args.sources, args.selected_source, args.loop_file = load_sources(
+            args.sources_config, args.source if args.source is not None else f"camera:{args.camera or 0}",
+        )
+    except (OSError, ValueError):
+        parser.error("invalid video source selection or sources configuration")
+    return args
+
+
+def main(argv=None):
+    args = parse_args(argv)
+    managed = is_managed()
+    try:
+        classifier = ActivityClassifier()
+        vision_baseline = ActivityClassifier()
+    except (OSError, ValueError, KeyError, TypeError, AttributeError):
+        classifier = vision_baseline = None
+    fallback = (
+        UncalibratedFallback(args.uncalibrated_idle_seconds)
+        if classifier is None and args.uncalibrated_fallback else None
+    )
+
+    video = VideoCapture(
+        args.selected_source, loop_file=args.loop_file,
+        factory=lambda source: open_input(source, Camera),
+    )
+    source_controls = SourceControls(args.sources, video)
     detector = VisionDetector(num_poses=3)
     verifier = TargetVerifier()
     tracker = TargetPoseTracker()
     extractor = FeatureExtractor()
-    computer = ComputerActivityMonitor()
-    classifier = ActivityClassifier()
-    vision_baseline = ActivityClassifier()
+    computer = None
     recorder = EvaluationRecorder()
     smoother = ActivitySmoother()
-    publisher = StatePublisher()
+    publisher = StatePublisher(args.state_path)
     expression_detector = ExpressionDetector()
 
-    last_print = 0
+    last_print = float("-inf")
+    last_offline = None
+    commands = Queue(maxsize=32) if args.no_window else None
+    port = args.preview_port or args.control_port
+    server = None
+
+    def describe_source():
+        fields = video.source.snapshot_fields(classifier.profile if classifier is not None else {})
+        if classifier is None:
+            fields["calibration"] = "fallback" if fallback is not None and video.source.kind != "file" else "missing"
+        else:
+            fields["calibration"] = "source_mismatch" if fields["calibration_source_mismatch"] else "ready"
+        return fields
+
+    source_fields = describe_source()
+
+    def reset_pipeline():
+        extractor.reset()
+        tracker.reset()
+        if classifier is not None:
+            classifier.reset()
+        if fallback is not None:
+            fallback.reset()
+        smoother.reset()
+        if vision_baseline is not None:
+            vision_baseline.reset()
+        expression_detector.reset()
 
     try:
-        camera.open()
+        if port is not None:
+            server = LocalPerceptionServer(
+                port, preview=args.preview_port is not None, commands=commands, sources=source_controls,
+            )
+            server.start()
+        video.open()
 
         while True:
-            success, frame = camera.read()
+            if source_controls.process(reset_pipeline):
+                source_fields = describe_source()
+                last_print = float("-inf")
+            frame = video.read()
+            if video.needs_reset:
+                reset_pipeline()
+                video.needs_reset = False
+                last_print = float("-inf")
 
-            if not success:
-                break
+            if frame is None:
+                now = time.monotonic()
+                reason = video.offline_reason
+                if reason and (reason != last_offline or now - last_print >= 1):
+                    publisher.publish_offline(
+                        reason, **source_fields, **({"enrolled": verifier.enrolled} if managed else {}),
+                    )
+                    last_offline, last_print = reason, now
+                if not args.no_window and cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+                # Remain responsive to control requests between frames and retry attempts.
+                if video.capture is None:
+                    time.sleep(0.05)
+                elif video.next_frame_at > now:
+                    time.sleep(min(video.next_frame_at - now, 0.05))
+                continue
+            last_offline = None
 
             start = time.perf_counter()
 
@@ -243,29 +370,40 @@ def main():
                 if shoulder_width is not None
                 else None
             )
-            computer_features = computer.snapshot()
+            replay = video.source.kind == "file"
+            if replay:
+                computer_features = NO_COMPUTER_INPUT
+            else:
+                if computer is None:
+                    computer = ComputerActivityMonitor()
+                computer_features = computer.snapshot()
             gray = cv2.cvtColor(frame, cv2.COLOR_BGR2GRAY)
             camera_ok = (
                 10 < float(gray.mean()) < 245
                 and float(gray.std()) > 5
             )
-            prediction = classifier.classify(
+            classification_inputs = dict(
                 features=features,
-                computer=computer_features,
                 target_status=target_status,
                 raw_pose_count=len(pose_result.pose_landmarks),
                 raw_face_count=len(faces),
                 camera_ok=camera_ok,
+                replay=replay,
             )
+            if source_fields["calibration"] == "fallback":
+                prediction = fallback.classify(
+                    now=time.monotonic(), identity=identity["status"], computer=computer_features,
+                    raw_face_count=len(faces), raw_pose_count=len(pose_result.pose_landmarks), camera_ok=camera_ok,
+                )
+            elif classifier is None:
+                prediction = {"activity": "unknown", "reason": "needs_calibration"}
+            else:
+                prediction = classifier.classify(computer=computer_features, **classification_inputs)
             stable_prediction = smoother.update(prediction["activity"])
             latency = (time.perf_counter() - start) * 1000
-            vision_prediction = vision_baseline.classify(
-                features=features,
-                computer={"computer_signal_valid": False, "recent_input": None},
-                target_status=target_status,
-                raw_pose_count=len(pose_result.pose_landmarks),
-                raw_face_count=len(faces),
-                camera_ok=camera_ok,
+            vision_prediction = (
+                vision_baseline.classify(computer=NO_COMPUTER_INPUT, **classification_inputs)
+                if vision_baseline is not None else {"activity": "unknown", "reason": "needs_calibration"}
             )
 
             output = {
@@ -292,6 +430,8 @@ def main():
                     computer=computer_features,
                 )
                 state.update({
+                    **source_fields,
+                    **({"enrolled": verifier.enrolled} if managed else {}),
                     "expression_valid": expression_result["expression_valid"],
                     "facial_expression": expression_result["facial_expression"],
                     "robot_expression_hint": (
@@ -310,83 +450,86 @@ def main():
                     )
                 last_print = now
 
-            # Draw only the selected target pose.
-            display = frame.copy()
+            key = -1
+            if not args.no_window or (server is not None and server.has_viewers):
+                # Draw only the selected target pose.
+                display = frame.copy()
 
-            detector.draw(
-                display,
-                selected_result,
-            )
-
-            bbox = identity["target_bbox"]
-
-            if bbox is not None:
-                x, y, w, h = bbox
-
-                cv2.rectangle(
+                detector.draw(
                     display,
-                    (x, y),
-                    (x + w, y + h),
-                    (0, 255, 0),
-                    2,
+                    selected_result,
                 )
 
-            lines = [
-                f"Identity: {identity['status']}",
-                f"Target: {target_status}",
-                f"Raw: {prediction['activity']}",
-                f"Stable: {stable_prediction['activity']}",
-                f"Expression: {expression_result['facial_expression']}",
-                f"Robot: {expression_result['robot_expression_hint']}",
-                f"Vision Only: {vision_prediction['activity']}",
-                f"Duration: {stable_prediction['state_duration_seconds']}s",
-                f"Reason: {prediction['reason']}",
-                f"Head: {features['head_position']}",
-                f"Idle: {computer_features['idle_seconds']}s",
-                f"Latency: {latency:.1f} ms",
-                f"Samples: {len(verifier.references)}",
-                "E: Enroll  R: Reset  Q: Quit",
-                recorder.status(),
-                "1-6: Evaluate  0: Stop",
-            ]
+                bbox = identity["target_bbox"]
 
-            for i, line in enumerate(lines):
-                cv2.putText(
-                    display,
-                    line,
-                    (10, 25 + i * 23),
-                    cv2.FONT_HERSHEY_SIMPLEX,
-                    0.55,
-                    (0, 255, 255),
-                    1,
-                )
+                if bbox is not None:
+                    x, y, w, h = bbox
 
-            cv2.imshow(
-                "StudyMate Target Pose",
-                display,
-            )
+                    cv2.rectangle(
+                        display,
+                        (x, y),
+                        (x + w, y + h),
+                        (0, 255, 0),
+                        2,
+                    )
 
-            key = cv2.waitKey(1) & 0xFF
+                draw_source_label(display, video.source)
+                lines = [
+                    f"Identity: {identity['status']}",
+                    f"Target: {target_status}",
+                    f"Raw: {prediction['activity']}",
+                    f"Stable: {stable_prediction['activity']}",
+                    f"Expression: {expression_result['facial_expression']}",
+                    f"Robot: {expression_result['robot_expression_hint']}",
+                    f"Vision Only: {vision_prediction['activity']}",
+                    f"Duration: {stable_prediction['state_duration_seconds']}s",
+                    f"Reason: {prediction['reason']}",
+                    f"Head: {features['head_position']}",
+                    f"Idle: {computer_features['idle_seconds']}s",
+                    f"Latency: {latency:.1f} ms",
+                    f"Samples: {len(verifier.references)}",
+                    "E: Enroll  R: Reset  Q: Quit",
+                    recorder.status(),
+                    "1-6: Evaluate  0: Stop",
+                ]
+                if video.source.kind == "file":
+                    lines.insert(0, "REPLAY")
+
+                for i, line in enumerate(lines, start=1):
+                    cv2.putText(
+                        display,
+                        line,
+                        (10, 25 + i * 23),
+                        cv2.FONT_HERSHEY_SIMPLEX,
+                        0.55,
+                        (0, 255, 255),
+                        1,
+                    )
+
+                if server is not None and server.preview:
+                    server.publish_frame(display)
+                if not args.no_window:
+                    cv2.imshow("StudyMate Target Pose", display)
+                    key = cv2.waitKey(1) & 0xFF
+            elif server is not None and server.preview:
+                # Record a processed frame without rendering an image for an empty stream.
+                server.publish_frame(None)
+
+            if commands is not None:
+                try:
+                    key = commands.get_nowait()
+                except Empty:
+                    pass
 
             if key == ord("e"):
                 if verifier.enroll(frame, faces):
-                    extractor.reset()
-                    tracker.reset()
-                    classifier.reset()
-                    smoother.reset()
-                    vision_baseline.reset()
+                    reset_pipeline()
                     recorder.cancel()
-                    expression_detector.reset()
 
             elif key == ord("r"):
                 verifier.clear()
-                extractor.reset()
-                tracker.reset()
-                classifier.reset()
-                smoother.reset()
-                vision_baseline.reset()
+                reset_pipeline()
                 recorder.cancel()
-                expression_detector.reset()
 
             elif key in range(ord("1"), ord("6") + 1):
                 if verifier.enrolled:
@@ -398,13 +541,18 @@ def main():
             elif key == ord("q"):
                 break
 
+    except KeyboardInterrupt:
+        pass
     finally:
-        publisher.close()
+        if server is not None:
+            server.close()
+        publisher.close(**source_fields)
         expression_detector.close()
         verifier.clear()
         detector.close()
-        camera.release()
-        cv2.destroyAllWindows()
+        video.release()
+        if not args.no_window:
+            cv2.destroyAllWindows()
 
 
 if __name__ == "__main__":

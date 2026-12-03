@@ -1,0 +1,471 @@
+import asyncio
+from contextlib import asynccontextmanager
+import struct
+from copy import deepcopy
+from datetime import datetime, timezone
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from threading import Thread
+import time
+from types import SimpleNamespace
+
+import httpx
+import pytest
+
+from studymate.agent import actions, devices
+from studymate.agent.http_service import create_app, subscribe
+from studymate.agent.policy import Decision
+from studymate.agent.service_store import ServiceStore
+from studymate.agent.service_types import ServiceSettings
+
+TOKEN = "fixture-private-value"
+NOW = 1_800_000_000_000
+
+
+@pytest.fixture
+def main_board(monkeypatch):
+    monkeypatch.setattr(devices.Devices, "begin", lambda self: None)
+    monkeypatch.setattr(actions, "POLL_SECONDS", 0.005)
+    posts, polls, receipts, overrides = [], [], {}, {}
+    status = {
+        "device": "main", "fw_version": "1.0.0", "boot_id": "fixture", "uptime_s": 80,
+        "rssi_dbm": -40, "free_mem": 100000, "wifi_reconnects": 0, "last_error": None,
+        "actuators": {name: {"initialized": True, "busy": False} for name in ("oled", "servo", "speaker")},
+    }
+
+    class Board(BaseHTTPRequestHandler):
+        def log_message(self, *args):
+            pass
+
+        def reply(self, data, code=200):
+            body = json.dumps(data).encode()
+            self.send_response(code)
+            self.send_header("Content-Length", str(len(body)))
+            self.end_headers()
+            try:
+                self.wfile.write(body)
+            except OSError:
+                pass
+
+        def do_GET(self):
+            if self.path == "/status":
+                self.reply(status)
+            else:
+                action_id = self.path.rsplit("/", 1)[-1]
+                polls.append(action_id)
+                self.reply(receipts[action_id])
+
+        def do_POST(self):
+            body = self.rfile.read(int(self.headers["Content-Length"]))
+            if self.headers.get("X-StudyMate-Token") != TOKEN:
+                self.reply({"error": "unauthorized"}, 401)
+                return
+            if self.path == "/audio":
+                action_id = self.headers["X-Action-ID"]
+                self.server.audio_payloads.append(body)
+                kind, params, expiry = "audio", {"written_bytes": len(body)}, int(self.headers["X-Expires-Ms"])
+            else:
+                request = json.loads(body)
+                action_id, kind, params, expiry = (request[key] for key in ("id", "kind", "params", "expires_ms"))
+            posts.append((action_id, kind, params, expiry))
+            outcome = overrides.get(kind)
+            if outcome == "timeout":
+                time.sleep(0.20)
+            final = {"id": action_id, "kind": kind, "result": outcome if outcome in {"busy", "expired", "error"} else "done"}
+            if kind == "audio":
+                final["written_bytes"] = len(body)
+            receipts[action_id] = final
+            self.reply(dict(final, result="accepted") if kind == "gesture" and outcome is None else final)
+
+    with ThreadingHTTPServer(("127.0.0.1", 0), Board) as server:
+        server.audio_payloads = []
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield SimpleNamespace(
+                url=f"http://127.0.0.1:{server.server_port}", posts=posts, polls=polls,
+                status=status, overrides=overrides, audio_payloads=server.audio_payloads,
+            )
+        finally:
+            server.shutdown()
+            thread.join()
+
+
+@asynccontextmanager
+async def action_api(board, *, mode="baseline", voice=False, token=TOKEN, configured=True, **settings_overrides):
+    clock = [NOW]
+    settings = ServiceSettings(
+        environment_source="device", personal_source="http", camera_url=None,
+        main_url=board.url if configured else None, main_action_token=token,
+        voice_enabled=voice, decision_model_dir="missing", **settings_overrides,
+    )
+    app = create_app(":memory:", settings=settings, force_fake=True, mode=mode, clock=lambda: clock[0])
+    async with app.router.lifespan_context(app), httpx.AsyncClient(
+        transport=httpx.ASGITransport(app=app), base_url="http://test",
+    ) as client, httpx.AsyncClient() as wire:
+        service = app.state.service
+        if configured:
+            await service.devices.read(wire, service.devices.main, "status")
+        yield client, service, clock, wire
+
+
+async def trigger_short_rest(client, service, clock):
+    service.decision_engine = SimpleNamespace(evaluate=lambda *_: (
+        Decision("suggest_break", "short_rest", 1.0, "fixture"), {"backend": "rules"},
+    ))
+    session = (await client.post("/sessions/start", json={"goal_minutes": 0.01})).json()["session_id"]
+    clock[0] += 1500
+    event = {
+        "source": "studymate_perception", "schema_version": 1, "activity": "pause",
+        "timestamp": datetime.fromtimestamp(clock[0] / 1000, timezone.utc).isoformat(),
+        "online": True, "decision_ready": True, "transition_pending": False, "state_duration_seconds": 11,
+    }
+    assert (await client.post("/events", json=event)).json()["status"] == "accepted"
+    service.step(clock[0])
+    await asyncio.gather(*service.actions.tasks)
+    return next(item for item in service.decisions(session) if item.action == "suggest_break")
+
+
+def test_live_sequential_actions_receipts_paging_and_decision_emitted(main_board):
+    async def run():
+        async with action_api(main_board, mode="live") as (client, service, clock, _):
+            decision = await trigger_short_rest(client, service, clock)
+            assert decision.emitted and len(decision.actions) == 3
+            assert [item.result for item in decision.actions] == ["ok"] * 3
+            assert [item.kind for item in decision.actions] == ["display", "gesture", "sound"]
+            assert decision.actions[0].detail == "Short break?\n2-5 min"
+            assert [post[1] for post in main_board.posts] == ["display", "gesture", "sound"]
+            assert [post[3] for post in main_board.posts] == [30_000] * 3
+            assert main_board.polls == [decision.actions[1].action_id]
+            assert all(item.decision_id == decision.decision_id and item.trigger == "decision" for item in decision.actions)
+            assert len({item.group_id for item in decision.actions}) == 1
+            assert all(item.request_id is None for item in decision.actions)
+            response = (await client.get("/decisions/" + decision.decision_id)).raise_for_status().json()
+            assert response["actions"] == [item.model_dump() for item in decision.actions]
+            page = (await client.get("/dashboard/actions", params={"decision_id": decision.decision_id, "limit": 2})).json()
+            assert [item["kind"] for item in page["actions"]] == ["sound", "gesture"]
+            assert isinstance(page["next_cursor"], str)
+            next_page = (await client.get("/dashboard/actions", params={"cursor": page["next_cursor"]})).json()
+            assert [item["kind"] for item in next_page["actions"]] == ["display"]
+            events = [event for event in service.store.events_after(0) if event.kind == "action_result"]
+            assert page["as_of_seq"] >= events[-1].seq
+            for item, request, reply in zip(decision.actions, events[::2], events[1::2], strict=True):
+                assert request.data["result"] is None and request.data["timeout_ms"] == 20_000
+                assert request.data["request_id"] is None
+                assert reply.data == item.model_dump()
+                assert request.data["action_id"] == item.action_id and request.seq < reply.seq
+            assert TOKEN not in repr(response) + repr(events)
+            rows = (await client.get("/dashboard/devices")).json()["signals"]
+            oled = next(item for item in rows if item["signal_id"] == "oled")
+            assert oled["status"] == "ready" and oled["stale_after_s"] is None and not oled["placeholder"]
+            assert oled["summary"]["last_result"] == "ok"
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("outcome", "results", "emitted"), [
+    ("busy", ["failed", "ok", "ok"], True),
+    ("expired", ["failed", "ok", "ok"], True),
+    ("timeout", ["timeout", "ok", "ok"], True),
+    ("partial", ["ok", "failed", "ok"], True),
+    ("offline", ["failed", "failed", "failed"], False),
+    ("baseline", [], False),
+])
+def test_no_retry_and_truthful_emission(main_board, monkeypatch, outcome, results, emitted):
+    monkeypatch.setattr(actions, "TIMEOUT_SECONDS", 0.075)
+
+    async def run():
+        async with action_api(main_board, mode="baseline" if outcome == "baseline" else "live") as data:
+            client, service, clock, _ = data
+            if outcome == "offline":
+                for _ in range(3):
+                    service.devices.failed(service.devices.main, "connection_failed")
+            elif outcome == "partial":
+                main_board.overrides["gesture"] = "busy"
+            else:
+                main_board.overrides["display"] = outcome
+            decision = await trigger_short_rest(client, service, clock)
+            assert decision.emitted == emitted and [item.result for item in decision.actions] == results
+            posted = [post[1] for post in main_board.posts]
+            assert posted == ([] if outcome in ("baseline", "offline") else ["display", "gesture", "sound"])
+            if outcome in ("busy", "expired", "timeout"):
+                assert decision.actions[0].error == outcome
+            if outcome == "offline":
+                assert all(item.error == "board_offline" for item in decision.actions)
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("failed_kind", "board_result", "error"), [
+    ("display", "busy", "busy"),
+    ("gesture", "busy", "busy"),
+    ("gesture", "error", "board_error"),
+])
+def test_manual_group_returns_all_results_after_a_board_failure(main_board, failed_kind, board_result, error):
+    async def run():
+        async with action_api(main_board) as (client, service, _, wire):
+            main_board.overrides[failed_kind] = board_result
+            main_board.status["actuators"]["servo"]["busy"] = True
+            await service.devices.read(wire, service.devices.main, "status")
+            response = await client.post("/dashboard/actions/test", json={"target": "all"})
+            assert response.status_code == 200
+            body = response.json()
+            assert body["group_id"] and body["min_interval_ms"] == 3000
+            assert [post[1] for post in main_board.posts] == ["display", "gesture", "sound"]
+            assert [(row["kind"], row["result"], row["error"]) for row in body["actions"]] == [
+                (kind, "failed", error) if kind == failed_kind else (kind, "ok", None)
+                for kind in ("display", "gesture", "sound")
+            ]
+            assert all(row["group_id"] == body["group_id"] for row in body["actions"])
+            assert (await client.get("/dashboard/actions")).json()["actions"] == body["actions"][::-1]
+    asyncio.run(run())
+
+
+def test_manual_group_stays_http_200_when_every_post_returns_busy(main_board):
+    async def run():
+        async with action_api(main_board) as (client, _, _, _):
+            main_board.overrides.update(display="busy", gesture="busy", sound="busy")
+            response = await client.post("/dashboard/actions/test", json={"target": "all"})
+            assert response.status_code == 200
+            body = response.json()
+            assert body["group_id"]
+            assert [post[1] for post in main_board.posts] == ["display", "gesture", "sound"]
+            assert [(row["result"], row["error"]) for row in body["actions"]] == [("failed", "busy")] * 3
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize("decision_triggered", [False, True])
+@pytest.mark.parametrize("all_uninitialized", [False, True])
+def test_group_only_skips_uninitialized_outputs(main_board, decision_triggered, all_uninitialized):
+    async def run():
+        async with action_api(main_board, mode="live" if decision_triggered else "baseline") as (
+            client, service, clock, wire,
+        ):
+            uninitialized = tuple(main_board.status["actuators"]) if all_uninitialized else ("servo",)
+            for target in uninitialized:
+                main_board.status["actuators"][target]["initialized"] = False
+            await service.devices.read(wire, service.devices.main, "status")
+            if decision_triggered:
+                decision = await trigger_short_rest(client, service, clock)
+                assert decision.emitted == (not all_uninitialized)
+                rows = [item.model_dump() for item in decision.actions]
+            else:
+                response = await client.post("/dashboard/actions/test", json={"target": "all"})
+                if all_uninitialized:
+                    assert response.status_code == 409
+                    assert response.json() == {"detail": {"code": "not_initialized"}}
+                    assert main_board.posts == []
+                    assert (await client.get("/dashboard/actions")).json()["actions"] == []
+                    return
+                assert response.status_code == 200
+                rows = response.json()["actions"]
+
+            assert [row["kind"] for row in rows] == ["display", "gesture", "sound"]
+            assert [(row["result"], row["error"]) for row in rows] == [
+                ("skipped", "not_initialized") if row["target"] in uninitialized else ("ok", None) for row in rows
+            ]
+            assert [post[1] for post in main_board.posts] == ([] if all_uninitialized else ["display", "sound"])
+            receipts = [event.data for event in service.store.events_after(0)
+                        if event.kind == "action_result" and event.data["result"] is not None]
+            assert receipts == rows
+    asyncio.run(run())
+
+
+def test_named_group_records_skips_if_only_an_unselected_output_is_initialized(main_board):
+    async def run():
+        async with action_api(main_board) as (client, service, _, wire):
+            for target in ("oled", "speaker"):
+                main_board.status["actuators"][target]["initialized"] = False
+            await service.devices.read(wire, service.devices.main, "status")
+            response = await client.post("/dashboard/actions/test", json={"action": "ventilate"})
+            assert response.status_code == 200
+            assert [(row["target"], row["result"], row["error"]) for row in response.json()["actions"]] == [
+                ("oled", "skipped", "not_initialized"),
+                ("speaker", "skipped", "not_initialized"),
+            ]
+            assert main_board.posts == []
+    asyncio.run(run())
+
+
+def test_manual_rate_limit_preflight_and_voice(main_board, monkeypatch):
+    spoken = []
+
+    def fake_voice(_, text):
+        spoken.append(text)
+        return struct.pack("<8h", *([1000, -1000] * 4))
+
+    monkeypatch.setattr("studymate.agent.voice_cache.VoiceCache.read", fake_voice)
+
+    async def run():
+        async with action_api(main_board, voice=True, voice_volume=0.1, chime_volume=0.02) as (client, service, clock, wire):
+            servo = main_board.status["actuators"]["servo"]
+            servo["initialized"] = False
+            await service.devices.read(wire, service.devices.main, "status")
+            response = await client.post("/dashboard/actions/test", json={"target": "servo"})
+            assert response.json()["detail"]["code"] == "not_initialized"
+            servo["initialized"], servo["busy"] = True, True
+            await service.devices.read(wire, service.devices.main, "status")
+            assert (await client.post("/dashboard/actions/test", json={"target": "oled"})).json()["detail"]["code"] == "busy"
+            servo["busy"] = False
+            await service.devices.read(wire, service.devices.main, "status")
+            assert (await client.post("/dashboard/actions/test", json={"target": "audio"})).status_code == 422
+            item = (await client.post("/dashboard/actions/test", json={"target": "all", "action": "ventilate"})).json()
+            assert item["min_interval_ms"] == 3000
+            assert [row["kind"] for row in item["actions"]] == ["display", "sound", "voice"]
+            assert [row["timeout_ms"] for row in item["actions"]] == [20_000, 20_000, 30_000]
+            assert all(row["group_id"] == item["group_id"] and row["trigger"] == "manual" for row in item["actions"])
+            assert spoken == ["Carbon dioxide is high. Please open a window."]
+            assert main_board.posts[-2][2]["volume"] == 0.02
+            assert struct.unpack("<8h", main_board.audio_payloads[-1]) == (100, -100) * 4
+            assert main_board.posts[-1][1:3] == ("audio", {"written_bytes": 16})
+            rejected = await client.post("/dashboard/actions/test", json={"target": "oled"})
+            assert rejected.status_code == 429 and rejected.json() == {"detail": {"code": "rate_limited", "retry_after_ms": 3000}}
+            clock[0] += 3000
+            single = (await client.post("/dashboard/actions/test", json={"target": "oled"})).json()
+            assert [action["kind"] for action in single["actions"]] == ["display"]
+            for _ in range(3):
+                service.devices.failed(service.devices.main, "connection_failed")
+            assert (await client.post("/dashboard/actions/test", json={"target": "all"})).json()["detail"]["code"] == "board_offline"
+            signal = next(row for row in (await client.get("/dashboard/devices")).json()["signals"] if row["signal_id"] == "oled")
+            assert signal["status"] == "unavailable" and signal["summary"]["last_result"] == "ok"
+
+        async with action_api(main_board, configured=False) as (client, _, _, _):
+            assert (await client.post("/dashboard/actions/test", json={"target": "all"})).json()["detail"]["code"] == "board_unconfigured"
+    asyncio.run(run())
+
+
+def test_manual_total_deadline_finishes_and_publishes_timeout(main_board, monkeypatch):
+    async def hanging_transport(*_):
+        await asyncio.Event().wait()
+
+    monkeypatch.setattr(actions.Actions, "send", hanging_transport)
+    monkeypatch.setattr(actions, "ACTION_FIELDS", actions.ACTION_FIELDS.replace("20000", "30"))
+
+    async def run():
+        async with action_api(main_board) as (client, service, _, _):
+            response = await client.post("/dashboard/actions/test", json={"target": "oled"})
+            assert response.status_code == 200
+            record, = (await client.get("/dashboard/actions")).json()["actions"]
+            assert response.json()["actions"] == [record]
+            assert record["result"] == record["error"] == "timeout"
+            events = [item for item in service.store.events_after(0) if item.kind == "action_result"]
+            assert [event.data["result"] for event in events] == [None, "timeout"]
+            assert events[-1].data == record
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("result", "error", "expected"), [
+    ("ok", None, "ready"),
+    ("failed", "servo_write_failed", "error"),
+    ("timeout", "timeout", "error"),
+])
+def test_finish_pushes_actuator_state_immediately_despite_stale_status_poll(main_board, result, error, expected):
+    async def run():
+        async with action_api(main_board) as (client, service, clock, wire):
+            hardware = service.devices
+            plan = service.actions.plans("short_rest", target="servo")[0]
+            item = service.actions.request("test-group", plan, decision_id=None)
+            main_board.status["actuators"]["servo"]["busy"] = True
+            await hardware.read(wire, hardware.main, "status")
+            entered, release = asyncio.Event(), asyncio.Event()
+
+            async def stale_status(url):
+                stale = deepcopy(main_board.status)
+                stale["actuators"]["servo"]["last_action"] = {
+                    "id": "old", "kind": "gesture", "result": "busy", "completed_ms": stale["uptime_s"] * 1000,
+                }
+                entered.set()
+                await release.wait()
+                return httpx.Response(200, json=stale, request=httpx.Request("GET", url))
+
+            read = asyncio.create_task(hardware.read(SimpleNamespace(get=stale_status), hardware.main, "status"))
+            await entered.wait()
+            before = service.store.latest_event_seq()
+            service.actions.finish(item.action_id, result, error)
+            updates = [event for event in service.store.events_after(before) if event.kind == "device_status"]
+            assert len(updates) == 1 and updates[0].data["device"]["device_id"] == "main"
+            signals = {signal["signal_id"]: signal for signal in updates[0].data["signals"]}
+            assert {"servo", "oled", "speaker"} <= signals.keys()
+            assert signals["servo"]["status"] == expected
+            assert signals["servo"]["summary"]["last_result"] == result
+
+            clock[0] += 100
+            release.set()
+            await read
+            view = (await client.get("/dashboard/devices")).json()
+            assert view["as_of_seq"] >= updates[0].seq
+            assert next(signal for signal in view["signals"] if signal["signal_id"] == "servo") == signals["servo"]
+            assert not hardware.main.report.actuators["servo"].busy
+    asyncio.run(run())
+
+
+def test_manual_request_id_round_trips_with_group_and_sse(main_board):
+    async def run():
+        request_id = "Case_Sensitive-9" + "X" * 47 + "Z"
+        assert len(request_id) == 64
+        async with action_api(main_board) as (client, service, clock, _):
+            for invalid_id in ("", "X" * 65, "contains space", "tail\n", "café", "a/b", 42):
+                response = await client.post("/dashboard/actions/test", json={"target": "all", "request_id": invalid_id})
+                assert response.status_code == 422
+            assert main_board.posts == []
+            assert not (await client.get("/dashboard/actions")).json()["actions"]
+            assert not [event for event in service.store.events_after(0) if event.kind == "action_result"]
+
+            main_board.overrides["gesture"] = "busy"
+            cursor = service.store.latest_event_seq()
+            response = await client.post("/dashboard/actions/test", json={"target": "all", "request_id": request_id})
+            assert response.status_code == 200
+            records = response.json()["actions"]
+            assert [row["result"] for row in records] == ["ok", "failed", "ok"]
+            assert all(row["request_id"] == request_id for row in records)
+            page = (await client.get("/dashboard/actions")).json()
+            assert page["actions"] == records[::-1]
+
+            stream = subscribe(service, cursor)
+            events = []
+            try:
+                async with asyncio.timeout(2):
+                    async for chunk in stream:
+                        wire = json.loads(chunk.split("data: ", 1)[1])
+                        if wire["kind"] == "action_result":
+                            events.append(wire["data"])
+                            if len(events) == 6:
+                                break
+            finally:
+                await stream.aclose()
+            assert all(row["request_id"] == request_id for row in events)
+            assert events[1::2] == records
+            assert all(row["result"] is None for row in events[::2])
+
+            denied = await client.post("/dashboard/actions/test", json={"target": "all", "request_id": "rejected"})
+            assert denied.status_code == 429
+            assert (await client.get("/dashboard/actions")).json()["actions"] == page["actions"]
+            assert len([event for event in service.store.events_after(cursor) if event.kind == "action_result"]) == 6
+
+            clock[0] += 3000
+            omitted = await client.post("/dashboard/actions/test", json={"target": "oled"})
+            assert omitted.status_code == 200 and omitted.json()["actions"][0]["request_id"] is None
+            clock[0] += 3000
+            minimum = await client.post("/dashboard/actions/test", json={"target": "oled", "request_id": "_"})
+            assert minimum.status_code == 200 and minimum.json()["actions"][0]["request_id"] == "_"
+
+    asyncio.run(run())
+
+
+def test_old_action_rows_and_replayed_events_have_null_request_id(tmp_path):
+    path = tmp_path / "old.sqlite"
+    with ServiceStore(path) as store:
+        store.db.execute("ALTER TABLE hardware_actions DROP COLUMN request_id")
+        store.db.execute(
+            "INSERT INTO hardware_actions(action_id,kind,target,group_id,params,detail,ts_ms) "
+            "VALUES('prior','display','oled','group','{}','prior',1)"
+        )
+        store.add_stream("action_result", {"action_id": "prior", "kind": "display"})
+        store.add_stream("action_receipt", {"action_id": "prior", "kind": "display"})
+        store.add_stream("decision", {"actions": [{"action_id": "prior", "kind": "display"}]})
+
+    with ServiceStore(path) as store:
+        row = store.db.execute("SELECT request_id FROM hardware_actions WHERE action_id='prior'").fetchone()
+        assert row is not None and row["request_id"] is None
+        events = store.events_after(0)
+        assert [event.kind for event in events] == ["action_result", "action_result", "decision"]
+        assert [event.data["request_id"] for event in events[:2]] == [None, None]
+        assert events[2].data["actions"][0]["request_id"] is None

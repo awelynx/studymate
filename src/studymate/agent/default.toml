@@ -1,0 +1,55 @@
+version = "generic-v3"
+
+[labels]
+paper_study = "engaged"
+screen_study = "engaged"
+focused = "engaged"
+natural_pause = "pause"
+away = "away"
+no_face = "away"
+
+[perception_sources.studymate_perception]
+bypass_stabilization = true
+
+[perception_sources.studymate_perception.labels]
+screen_study = "engaged"
+paper_study = "engaged"
+pause = "pause"
+away = "away"
+unknown = "unknown"
+
+[state]
+min_quality = 0.5
+signal_seconds = 20
+engaged_seconds = 10
+pause_seconds = 15
+away_seconds = 30
+min_confirming_signals = 2
+auto_away_rest_seconds = 120
+history_seconds = 300
+
+[environment]
+valid_seconds = 120
+high_ppm = 1000
+trend_seconds = 600
+trend_rise_ppm = 100
+trend_min_readings = 3
+
+[policy]
+cooldown_seconds = 300
+spacing_seconds = 600
+max_suggestions = 3
+ratio_cap = 1.5
+duration_weight = 0.6
+environment_weight = 0.2
+load_weight = 0.2
+accept_intercept = -0.5
+accept_ratio_weight = 1.5
+accept_rejection_weight = -0.7
+score_threshold = 0
+
+[probes]
+count = 2
+earliest_fraction = 0.2
+latest_fraction = 0.8
+spacing_seconds = 480

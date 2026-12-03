@@ -6,10 +6,15 @@ __pycache__/
 .env.*
 !.env.example
 data/local/
+firmware/**/wifi_config.py
+firmware/**/action_config.py
 traces/
 perception/state.json
 perception/state.tmp
+perception/.state.json.*.tmp
 perception/calibration_profile.json
 perception/target_calibration_profile.json
 perception/evaluation_logs/
 perception/models/
+firmware/camera/camera_secrets.h
+/local-notes/

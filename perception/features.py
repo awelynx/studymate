@@ -44,8 +44,9 @@ class FeatureExtractor:
         self.previous_wrists = {}
         self.previous_time = None
 
-    def extract(self, result, frame_shape):
-        now = time.monotonic()
+    def extract(self, result, frame_shape, *, now=None):
+        if now is None:
+            now = time.monotonic()
         height, width = frame_shape[:2]
 
         features = {

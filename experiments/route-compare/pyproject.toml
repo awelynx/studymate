@@ -1,0 +1,8 @@
+[project]
+name = "studymate-route-compare"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["scikit-learn==1.9.1"]
+
+[project.optional-dependencies]
+tabpfn = ["tabpfn==10.3.0"]

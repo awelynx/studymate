@@ -1,0 +1,12 @@
+Five stratified folds per seed. selfcheck (2) and wrapup (3) are absent from some test folds.
+TabPFN complete seed 20261201
+TabPFN complete seed 20261202
+TabPFN complete seed 20261203
+TabPFN complete seed 20261204
+TabPFN complete seed 20261205
+TabPFN complete seed 20261206
+TabPFN complete seed 20261207
+TabPFN complete seed 20261208
+TabPFN complete seed 20261209
+TabPFN complete seed 20261210
+Completed methods: majority, rule, logreg, boosting, tabpfn. Skipped: {'kev': 'No local Kev score file was passed.', 'logreg_kev': 'Requires Kev probabilities.'}.

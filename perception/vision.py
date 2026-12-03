@@ -52,7 +52,7 @@ class VisionDetector:
 
         self.last_timestamp = -1
 
-    def detect(self, frame):
+    def detect(self, frame, *, timestamp_ms=None):
         rgb_frame = cv2.cvtColor(
             frame, cv2.COLOR_BGR2RGB
         )
@@ -62,10 +62,9 @@ class VisionDetector:
             data=rgb_frame,
         )
 
-        timestamp = max(
-            time.monotonic_ns() // 1_000_000,
-            self.last_timestamp + 1,
-        )
+        if timestamp_ms is None:
+            timestamp_ms = time.monotonic_ns() // 1_000_000
+        timestamp = max(timestamp_ms, self.last_timestamp + 1)
 
         self.last_timestamp = timestamp
 

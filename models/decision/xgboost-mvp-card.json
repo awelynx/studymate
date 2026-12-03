@@ -1,0 +1,481 @@
+{
+  "version": "mvp",
+  "training_data": "data/vignettes-v2",
+  "label_source": "设计方条款，非用户数据",
+  "training_splits": [
+    "train",
+    "val"
+  ],
+  "data_sha256": {
+    "train.jsonl": "bd34587a296f3f6231bee42b1f87e9b506e362457d243e614969cd7c6f6efd02",
+    "val.jsonl": "53f6be83255cea6a12482d5be14d978ecfa0e132e76e9327066e0dfabfca44df",
+    "test.jsonl": "f592bab353e2a12c62e4d171489f7cad0ab46c3d001976738df361d2938dd360",
+    "test_boundary.jsonl": "14cc4b6f9cc58c8954e2d0f46ed43a67b39b9e84d5f3e5f502c69f755b09a8aa",
+    "test_shift.jsonl": "265e59253ddb86e215c3e5bd6cd0b2e40543dcf42eb7051824f03f1dd6025470",
+    "test_rare.jsonl": "7db15341837e313e2094cd55b4bea7dc3012622b3d3e9af806838f727a3a6037"
+  },
+  "hyperparameters": {
+    "max_depth": 3,
+    "n_estimators": 120,
+    "learning_rate": 0.12,
+    "min_child_weight": 0,
+    "random_state": 42,
+    "tree_method": "hist",
+    "n_jobs": 1
+  },
+  "class_order": [
+    "silent",
+    "ventilate",
+    "short_rest",
+    "wrapup",
+    "selfcheck"
+  ],
+  "feature_order": [
+    "pause_s",
+    "engaged_ratio_10m",
+    "co2_ppm",
+    "co2_slope_10m",
+    "goal_min",
+    "elapsed_min",
+    "habit_min",
+    "declines",
+    "min_since_decline",
+    "nudged",
+    "elapsed_over_goal",
+    "elapsed_over_habit",
+    "at_goal",
+    "pause_s_missing",
+    "min_since_decline_missing",
+    "state_away",
+    "state_engaged",
+    "state_pause",
+    "state_uncertain",
+    "energy_low",
+    "energy_none",
+    "energy_ok",
+    "hist_accept_high",
+    "hist_accept_low",
+    "hist_accept_none"
+  ],
+  "encoding": {
+    "medians": {
+      "pause_s": 67.0,
+      "engaged_ratio_10m": 0.69,
+      "co2_ppm": 894.0,
+      "co2_slope_10m": 44.0,
+      "goal_min": 45.0,
+      "elapsed_min": 30.0,
+      "habit_min": 30.0,
+      "declines": 0.0,
+      "min_since_decline": 7.0,
+      "nudged": 0.0,
+      "elapsed_over_goal": 0.8666666666666667,
+      "elapsed_over_habit": 0.84,
+      "at_goal": 0.0
+    },
+    "missing_indicators": [
+      "pause_s",
+      "min_since_decline"
+    ],
+    "categories": {
+      "state": [
+        "away",
+        "engaged",
+        "pause",
+        "uncertain"
+      ],
+      "energy": [
+        "low",
+        "none",
+        "ok"
+      ],
+      "hist_accept": [
+        "high",
+        "low",
+        "none"
+      ]
+    }
+  },
+  "missing_environment_defaults": {
+    "co2_ppm": 600,
+    "co2_slope_10m": 0
+  },
+  "xgboost_version": "3.2.0",
+  "trained_at": "2026-12-01T21:56:37.938401+00:00",
+  "training_seconds": 0.13085729198064655,
+  "metrics": {
+    "test": {
+      "accuracy": 0.997,
+      "macro_f1": 0.9971596270880285,
+      "precision": [
+        [
+          1357,
+          1357
+        ],
+        [
+          302,
+          304
+        ],
+        [
+          228,
+          232
+        ],
+        [
+          96,
+          96
+        ],
+        [
+          11,
+          11
+        ]
+      ],
+      "recall": [
+        [
+          1357,
+          1363
+        ],
+        [
+          302,
+          302
+        ],
+        [
+          228,
+          228
+        ],
+        [
+          96,
+          96
+        ],
+        [
+          11,
+          11
+        ]
+      ],
+      "confusion_matrix": [
+        [
+          1357,
+          2,
+          4,
+          0,
+          0
+        ],
+        [
+          0,
+          302,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          228,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          96,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          11
+        ]
+      ],
+      "false_interrupt": [
+        6,
+        1363
+      ],
+      "missed_suggestion": [
+        0,
+        637
+      ]
+    },
+    "test_boundary": {
+      "accuracy": 0.9635,
+      "macro_f1": 0.9143403473619436,
+      "precision": [
+        [
+          1010,
+          1022
+        ],
+        [
+          520,
+          555
+        ],
+        [
+          283,
+          308
+        ],
+        [
+          107,
+          107
+        ],
+        [
+          7,
+          8
+        ]
+      ],
+      "recall": [
+        [
+          1010,
+          1048
+        ],
+        [
+          520,
+          546
+        ],
+        [
+          283,
+          287
+        ],
+        [
+          107,
+          107
+        ],
+        [
+          7,
+          12
+        ]
+      ],
+      "confusion_matrix": [
+        [
+          1010,
+          31,
+          6,
+          0,
+          1
+        ],
+        [
+          7,
+          520,
+          19,
+          0,
+          0
+        ],
+        [
+          3,
+          1,
+          283,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          107,
+          0
+        ],
+        [
+          2,
+          3,
+          0,
+          0,
+          7
+        ]
+      ],
+      "false_interrupt": [
+        38,
+        1048
+      ],
+      "missed_suggestion": [
+        12,
+        952
+      ]
+    },
+    "test_shift": {
+      "accuracy": 0.9945,
+      "macro_f1": 0.9956887832055393,
+      "precision": [
+        [
+          1155,
+          1156
+        ],
+        [
+          365,
+          367
+        ],
+        [
+          315,
+          323
+        ],
+        [
+          141,
+          141
+        ],
+        [
+          13,
+          13
+        ]
+      ],
+      "recall": [
+        [
+          1155,
+          1165
+        ],
+        [
+          365,
+          365
+        ],
+        [
+          315,
+          316
+        ],
+        [
+          141,
+          141
+        ],
+        [
+          13,
+          13
+        ]
+      ],
+      "confusion_matrix": [
+        [
+          1155,
+          2,
+          8,
+          0,
+          0
+        ],
+        [
+          0,
+          365,
+          0,
+          0,
+          0
+        ],
+        [
+          1,
+          0,
+          315,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          141,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          13
+        ]
+      ],
+      "false_interrupt": [
+        10,
+        1165
+      ],
+      "missed_suggestion": [
+        1,
+        835
+      ]
+    },
+    "test_rare": {
+      "accuracy": 0.9716666666666667,
+      "macro_f1": 0.7838854781108302,
+      "precision": [
+        [
+          170,
+          184
+        ],
+        [
+          107,
+          109
+        ],
+        [
+          22,
+          22
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          284,
+          285
+        ]
+      ],
+      "recall": [
+        [
+          170,
+          171
+        ],
+        [
+          107,
+          107
+        ],
+        [
+          22,
+          22
+        ],
+        [
+          0,
+          0
+        ],
+        [
+          284,
+          300
+        ]
+      ],
+      "confusion_matrix": [
+        [
+          170,
+          0,
+          0,
+          0,
+          1
+        ],
+        [
+          0,
+          107,
+          0,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          22,
+          0,
+          0
+        ],
+        [
+          0,
+          0,
+          0,
+          0,
+          0
+        ],
+        [
+          14,
+          2,
+          0,
+          0,
+          284
+        ]
+      ],
+      "false_interrupt": [
+        1,
+        171
+      ],
+      "missed_suggestion": [
+        14,
+        429
+      ]
+    }
+  },
+  "model_sha256": "5bbfd6d01c7ab6ff208832b562b031269b18ba884568b66fbdc5384634b548d6"
+}

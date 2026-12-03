@@ -4,6 +4,8 @@ import time
 
 import cv2
 
+from perception.managed import check_camera_permission
+
 
 class Camera:
     """Camera input module for StudyMate."""
@@ -15,10 +17,12 @@ class Camera:
         self.cap = None
 
     def open(self):
+        check_camera_permission()
         self.cap = cv2.VideoCapture(self.camera_id)
 
         if not self.cap.isOpened():
             self.release()
+            check_camera_permission()
             raise RuntimeError("Cannot open camera")
 
         self.cap.set(cv2.CAP_PROP_FRAME_WIDTH, self.width)

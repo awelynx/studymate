@@ -1,0 +1,8 @@
+perception_managed = true
+environment_source = "device"
+voice_enabled = true
+voice_input = "board"
+voice_llm = "openai_realtime"
+voice_realtime_input = "audio"
+voice_provider = "openai"
+voice_wake = "none"

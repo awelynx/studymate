@@ -1,0 +1,10 @@
+[project]
+name = "studymate-route-compare-v2"
+version = "0.1.0"
+requires-python = ">=3.12,<3.13"
+dependencies = ["scikit-learn==1.9.1", "xgboost==3.2.0"]
+
+[project.optional-dependencies]
+plots = [
+    "matplotlib>=3.11.2",
+]

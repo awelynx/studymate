@@ -1,0 +1,1417 @@
+{
+  "model": {
+    "run": "jaredpalmer/kev-0.8b@bf75a6a8848ea6960ff2ed108d9ed44c2941174f",
+    "base": "Qwen/Qwen3.5-0.8B-Base",
+    "backend": "mlx",
+    "dtype": "bfloat16",
+    "temperature": 2.3510958125672174
+  },
+  "measurements": {
+    "warm_count": 60,
+    "warm_median_ms": 47.267749992897734,
+    "warm_p95_ms": 48.90962885256158,
+    "cold_process_to_ready_ms": 3886.4785000041593,
+    "cold_request": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.225,
+        "selfcheck": 0.3205,
+        "short_rest": 0.2256,
+        "ventilate": 0.0896,
+        "wrapup": 0.1393
+      },
+      "http_ms": 1231.4627500018105,
+      "server_ms": 1227.9
+    },
+    "cold_process_to_answer_ms": 5122.068541997578,
+    "ready_rss_kib": 2111248,
+    "sampled_peak_rss_kib": 3153840,
+    "repeat_id": "v001",
+    "repeat_outputs": [
+      {
+        "action": "selfcheck",
+        "probabilities": {
+          "silent": 0.225,
+          "selfcheck": 0.3205,
+          "short_rest": 0.2256,
+          "ventilate": 0.0896,
+          "wrapup": 0.1393
+        },
+        "http_ms": 47.212958976160735,
+        "server_ms": 45.2
+      },
+      {
+        "action": "selfcheck",
+        "probabilities": {
+          "silent": 0.225,
+          "selfcheck": 0.3205,
+          "short_rest": 0.2256,
+          "ventilate": 0.0896,
+          "wrapup": 0.1393
+        },
+        "http_ms": 48.01879098522477,
+        "server_ms": 45.8
+      },
+      {
+        "action": "selfcheck",
+        "probabilities": {
+          "silent": 0.225,
+          "selfcheck": 0.3205,
+          "short_rest": 0.2256,
+          "ventilate": 0.0896,
+          "wrapup": 0.1393
+        },
+        "http_ms": 50.46633299207315,
+        "server_ms": 46.5
+      },
+      {
+        "action": "selfcheck",
+        "probabilities": {
+          "silent": 0.225,
+          "selfcheck": 0.3205,
+          "short_rest": 0.2256,
+          "ventilate": 0.0896,
+          "wrapup": 0.1393
+        },
+        "http_ms": 57.571708981413394,
+        "server_ms": 53.1
+      },
+      {
+        "action": "selfcheck",
+        "probabilities": {
+          "silent": 0.225,
+          "selfcheck": 0.3205,
+          "short_rest": 0.2256,
+          "ventilate": 0.0896,
+          "wrapup": 0.1393
+        },
+        "http_ms": 52.42608400294557,
+        "server_ms": 48.5
+      }
+    ]
+  },
+  "original": {
+    "v001": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.225,
+        "selfcheck": 0.3205,
+        "short_rest": 0.2256,
+        "ventilate": 0.0896,
+        "wrapup": 0.1393
+      },
+      "http_ms": 47.51337500056252,
+      "server_ms": 45.5
+    },
+    "v002": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2084,
+        "selfcheck": 0.293,
+        "short_rest": 0.1837,
+        "ventilate": 0.1904,
+        "wrapup": 0.1246
+      },
+      "http_ms": 47.02754199388437,
+      "server_ms": 45.0
+    },
+    "v003": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1328,
+        "selfcheck": 0.2454,
+        "short_rest": 0.2634,
+        "ventilate": 0.1314,
+        "wrapup": 0.2271
+      },
+      "http_ms": 111.60062500857748,
+      "server_ms": 109.4
+    },
+    "v004": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1817,
+        "selfcheck": 0.2867,
+        "short_rest": 0.2483,
+        "ventilate": 0.1452,
+        "wrapup": 0.1381
+      },
+      "http_ms": 47.11695900186896,
+      "server_ms": 45.1
+    },
+    "v005": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1589,
+        "selfcheck": 0.3358,
+        "short_rest": 0.201,
+        "ventilate": 0.1603,
+        "wrapup": 0.144
+      },
+      "http_ms": 47.82583299675025,
+      "server_ms": 46.1
+    },
+    "v006": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1815,
+        "selfcheck": 0.2298,
+        "short_rest": 0.2074,
+        "ventilate": 0.2595,
+        "wrapup": 0.1219
+      },
+      "http_ms": 47.53070799051784,
+      "server_ms": 45.7
+    },
+    "v007": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2054,
+        "selfcheck": 0.3922,
+        "short_rest": 0.2031,
+        "ventilate": 0.0947,
+        "wrapup": 0.1046
+      },
+      "http_ms": 46.87866699532606,
+      "server_ms": 44.8
+    },
+    "v008": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1413,
+        "selfcheck": 0.2458,
+        "short_rest": 0.1722,
+        "ventilate": 0.3119,
+        "wrapup": 0.1289
+      },
+      "http_ms": 47.35099998652004,
+      "server_ms": 45.3
+    },
+    "v009": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2116,
+        "selfcheck": 0.3979,
+        "short_rest": 0.1833,
+        "ventilate": 0.0887,
+        "wrapup": 0.1186
+      },
+      "http_ms": 47.866292006801814,
+      "server_ms": 45.7
+    },
+    "v010": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2128,
+        "selfcheck": 0.3329,
+        "short_rest": 0.1762,
+        "ventilate": 0.1711,
+        "wrapup": 0.1069
+      },
+      "http_ms": 47.66733301221393,
+      "server_ms": 45.5
+    },
+    "v011": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1156,
+        "selfcheck": 0.2383,
+        "short_rest": 0.3112,
+        "ventilate": 0.1291,
+        "wrapup": 0.2057
+      },
+      "http_ms": 47.56804200587794,
+      "server_ms": 45.7
+    },
+    "v012": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1802,
+        "selfcheck": 0.2769,
+        "short_rest": 0.2302,
+        "ventilate": 0.1641,
+        "wrapup": 0.1485
+      },
+      "http_ms": 46.878499997546896,
+      "server_ms": 45.0
+    },
+    "v013": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2744,
+        "selfcheck": 0.2813,
+        "short_rest": 0.1995,
+        "ventilate": 0.1016,
+        "wrapup": 0.1432
+      },
+      "http_ms": 47.05458297394216,
+      "server_ms": 45.2
+    },
+    "v014": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.2169,
+        "selfcheck": 0.2176,
+        "short_rest": 0.2196,
+        "ventilate": 0.194,
+        "wrapup": 0.152
+      },
+      "http_ms": 46.91708297468722,
+      "server_ms": 45.2
+    },
+    "v015": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2178,
+        "selfcheck": 0.3269,
+        "short_rest": 0.2203,
+        "ventilate": 0.1052,
+        "wrapup": 0.1297
+      },
+      "http_ms": 47.44087500148453,
+      "server_ms": 45.5
+    },
+    "v016": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2336,
+        "selfcheck": 0.2768,
+        "short_rest": 0.2194,
+        "ventilate": 0.0761,
+        "wrapup": 0.1941
+      },
+      "http_ms": 46.96441700798459,
+      "server_ms": 45.2
+    },
+    "v017": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2245,
+        "selfcheck": 0.3789,
+        "short_rest": 0.1651,
+        "ventilate": 0.1038,
+        "wrapup": 0.1278
+      },
+      "http_ms": 46.75624999799766,
+      "server_ms": 45.0
+    },
+    "v018": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1406,
+        "selfcheck": 0.2885,
+        "short_rest": 0.2797,
+        "ventilate": 0.1562,
+        "wrapup": 0.135
+      },
+      "http_ms": 46.7508340079803,
+      "server_ms": 44.8
+    },
+    "v019": {
+      "action": "wrapup",
+      "probabilities": {
+        "silent": 0.1507,
+        "selfcheck": 0.176,
+        "short_rest": 0.1964,
+        "ventilate": 0.2291,
+        "wrapup": 0.2477
+      },
+      "http_ms": 46.51229199953377,
+      "server_ms": 44.6
+    },
+    "v020": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2379,
+        "selfcheck": 0.2573,
+        "short_rest": 0.1943,
+        "ventilate": 0.1671,
+        "wrapup": 0.1435
+      },
+      "http_ms": 47.81558399554342,
+      "server_ms": 45.5
+    },
+    "v021": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1587,
+        "selfcheck": 0.2977,
+        "short_rest": 0.2681,
+        "ventilate": 0.1029,
+        "wrapup": 0.1726
+      },
+      "http_ms": 46.42087500542402,
+      "server_ms": 44.8
+    },
+    "v022": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2265,
+        "selfcheck": 0.4126,
+        "short_rest": 0.1715,
+        "ventilate": 0.0927,
+        "wrapup": 0.0968
+      },
+      "http_ms": 46.17041698656976,
+      "server_ms": 44.4
+    },
+    "v023": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1394,
+        "selfcheck": 0.2885,
+        "short_rest": 0.2693,
+        "ventilate": 0.1646,
+        "wrapup": 0.1382
+      },
+      "http_ms": 46.47433399804868,
+      "server_ms": 44.6
+    },
+    "v024": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2053,
+        "selfcheck": 0.2326,
+        "short_rest": 0.2261,
+        "ventilate": 0.1552,
+        "wrapup": 0.1809
+      },
+      "http_ms": 46.88999999780208,
+      "server_ms": 45.0
+    },
+    "v025": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2039,
+        "selfcheck": 0.2991,
+        "short_rest": 0.2117,
+        "ventilate": 0.1411,
+        "wrapup": 0.1441
+      },
+      "http_ms": 48.026041011326015,
+      "server_ms": 45.8
+    },
+    "v026": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1601,
+        "selfcheck": 0.2398,
+        "short_rest": 0.22,
+        "ventilate": 0.2518,
+        "wrapup": 0.1282
+      },
+      "http_ms": 47.16545800329186,
+      "server_ms": 45.4
+    },
+    "v027": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1901,
+        "selfcheck": 0.3456,
+        "short_rest": 0.2246,
+        "ventilate": 0.1167,
+        "wrapup": 0.123
+      },
+      "http_ms": 46.802791010122746,
+      "server_ms": 44.9
+    },
+    "v028": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1393,
+        "selfcheck": 0.2447,
+        "short_rest": 0.3065,
+        "ventilate": 0.1177,
+        "wrapup": 0.1918
+      },
+      "http_ms": 47.04441598732956,
+      "server_ms": 45.1
+    },
+    "v029": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.201,
+        "selfcheck": 0.3111,
+        "short_rest": 0.2421,
+        "ventilate": 0.106,
+        "wrapup": 0.1398
+      },
+      "http_ms": 47.35216699191369,
+      "server_ms": 45.4
+    },
+    "v030": {
+      "action": "silent",
+      "probabilities": {
+        "silent": 0.2485,
+        "selfcheck": 0.2014,
+        "short_rest": 0.1807,
+        "ventilate": 0.2242,
+        "wrapup": 0.1453
+      },
+      "http_ms": 47.06895898561925,
+      "server_ms": 45.1
+    },
+    "v031": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1814,
+        "selfcheck": 0.2598,
+        "short_rest": 0.2116,
+        "ventilate": 0.2341,
+        "wrapup": 0.1131
+      },
+      "http_ms": 47.254207980586216,
+      "server_ms": 45.6
+    },
+    "v032": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1758,
+        "selfcheck": 0.2878,
+        "short_rest": 0.262,
+        "ventilate": 0.132,
+        "wrapup": 0.1424
+      },
+      "http_ms": 46.7717090214137,
+      "server_ms": 45.0
+    },
+    "v033": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1903,
+        "selfcheck": 0.3268,
+        "short_rest": 0.2258,
+        "ventilate": 0.0792,
+        "wrapup": 0.178
+      },
+      "http_ms": 47.390124993398786,
+      "server_ms": 45.4
+    },
+    "v034": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1873,
+        "selfcheck": 0.2404,
+        "short_rest": 0.2249,
+        "ventilate": 0.1703,
+        "wrapup": 0.177
+      },
+      "http_ms": 47.617791016818956,
+      "server_ms": 45.6
+    },
+    "v035": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1996,
+        "selfcheck": 0.1829,
+        "short_rest": 0.2097,
+        "ventilate": 0.2496,
+        "wrapup": 0.1582
+      },
+      "http_ms": 46.67379200691357,
+      "server_ms": 44.8
+    },
+    "v036": {
+      "action": "wrapup",
+      "probabilities": {
+        "silent": 0.2155,
+        "selfcheck": 0.1892,
+        "short_rest": 0.2077,
+        "ventilate": 0.1705,
+        "wrapup": 0.2171
+      },
+      "http_ms": 47.824708017287776,
+      "server_ms": 46.2
+    },
+    "v037": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1459,
+        "selfcheck": 0.2801,
+        "short_rest": 0.2491,
+        "ventilate": 0.1275,
+        "wrapup": 0.1974
+      },
+      "http_ms": 47.84724998171441,
+      "server_ms": 46.0
+    },
+    "v038": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2026,
+        "selfcheck": 0.361,
+        "short_rest": 0.2025,
+        "ventilate": 0.1018,
+        "wrapup": 0.1321
+      },
+      "http_ms": 46.54887499054894,
+      "server_ms": 44.6
+    },
+    "v039": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.158,
+        "selfcheck": 0.2249,
+        "short_rest": 0.2265,
+        "ventilate": 0.2658,
+        "wrapup": 0.1248
+      },
+      "http_ms": 47.3122920084279,
+      "server_ms": 45.4
+    },
+    "v040": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1324,
+        "selfcheck": 0.2616,
+        "short_rest": 0.2122,
+        "ventilate": 0.2609,
+        "wrapup": 0.133
+      },
+      "http_ms": 46.85283300932497,
+      "server_ms": 45.0
+    },
+    "v041": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1922,
+        "selfcheck": 0.3283,
+        "short_rest": 0.2271,
+        "ventilate": 0.1196,
+        "wrapup": 0.1328
+      },
+      "http_ms": 46.8298330088146,
+      "server_ms": 44.9
+    },
+    "v042": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1436,
+        "selfcheck": 0.2599,
+        "short_rest": 0.2858,
+        "ventilate": 0.1237,
+        "wrapup": 0.187
+      },
+      "http_ms": 48.83183300262317,
+      "server_ms": 45.6
+    },
+    "v043": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.2079,
+        "selfcheck": 0.1923,
+        "short_rest": 0.1905,
+        "ventilate": 0.2384,
+        "wrapup": 0.1709
+      },
+      "http_ms": 47.66429198207334,
+      "server_ms": 45.8
+    },
+    "v044": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1729,
+        "selfcheck": 0.2686,
+        "short_rest": 0.2459,
+        "ventilate": 0.1607,
+        "wrapup": 0.1519
+      },
+      "http_ms": 47.28129200520925,
+      "server_ms": 45.1
+    },
+    "v045": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1334,
+        "selfcheck": 0.2549,
+        "short_rest": 0.1966,
+        "ventilate": 0.2599,
+        "wrapup": 0.1553
+      },
+      "http_ms": 47.165874973870814,
+      "server_ms": 45.0
+    },
+    "v046": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1691,
+        "selfcheck": 0.3072,
+        "short_rest": 0.2293,
+        "ventilate": 0.0863,
+        "wrapup": 0.2081
+      },
+      "http_ms": 108.73537498991936,
+      "server_ms": 106.2
+    },
+    "v047": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1709,
+        "selfcheck": 0.33,
+        "short_rest": 0.2454,
+        "ventilate": 0.1305,
+        "wrapup": 0.1232
+      },
+      "http_ms": 48.22237498592585,
+      "server_ms": 46.0
+    },
+    "v048": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1225,
+        "selfcheck": 0.2166,
+        "short_rest": 0.2114,
+        "ventilate": 0.2325,
+        "wrapup": 0.2169
+      },
+      "http_ms": 46.59675000584684,
+      "server_ms": 44.7
+    },
+    "v049": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1641,
+        "selfcheck": 0.2865,
+        "short_rest": 0.2109,
+        "ventilate": 0.2247,
+        "wrapup": 0.1138
+      },
+      "http_ms": 47.70258400822058,
+      "server_ms": 45.2
+    },
+    "v050": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1818,
+        "selfcheck": 0.2908,
+        "short_rest": 0.2042,
+        "ventilate": 0.2083,
+        "wrapup": 0.1149
+      },
+      "http_ms": 48.57870901469141,
+      "server_ms": 46.0
+    },
+    "v051": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2701,
+        "selfcheck": 0.2731,
+        "short_rest": 0.197,
+        "ventilate": 0.1146,
+        "wrapup": 0.1452
+      },
+      "http_ms": 48.315249994629994,
+      "server_ms": 45.8
+    },
+    "v052": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1595,
+        "selfcheck": 0.3119,
+        "short_rest": 0.2052,
+        "ventilate": 0.1823,
+        "wrapup": 0.1411
+      },
+      "http_ms": 50.387750001391396,
+      "server_ms": 46.7
+    },
+    "v053": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1934,
+        "selfcheck": 0.3457,
+        "short_rest": 0.1714,
+        "ventilate": 0.1525,
+        "wrapup": 0.137
+      },
+      "http_ms": 48.48133400082588,
+      "server_ms": 45.8
+    },
+    "v054": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1772,
+        "selfcheck": 0.2619,
+        "short_rest": 0.2007,
+        "ventilate": 0.1866,
+        "wrapup": 0.1735
+      },
+      "http_ms": 48.221750010270625,
+      "server_ms": 45.9
+    },
+    "v055": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1668,
+        "selfcheck": 0.2395,
+        "short_rest": 0.2523,
+        "ventilate": 0.2184,
+        "wrapup": 0.1229
+      },
+      "http_ms": 47.43920799228363,
+      "server_ms": 45.4
+    },
+    "v056": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.189,
+        "selfcheck": 0.4207,
+        "short_rest": 0.1796,
+        "ventilate": 0.0924,
+        "wrapup": 0.1184
+      },
+      "http_ms": 47.22883302019909,
+      "server_ms": 45.3
+    },
+    "v057": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1728,
+        "selfcheck": 0.3256,
+        "short_rest": 0.2145,
+        "ventilate": 0.144,
+        "wrapup": 0.1431
+      },
+      "http_ms": 47.609959001420066,
+      "server_ms": 45.6
+    },
+    "v058": {
+      "action": "wrapup",
+      "probabilities": {
+        "silent": 0.1782,
+        "selfcheck": 0.1499,
+        "short_rest": 0.2438,
+        "ventilate": 0.1183,
+        "wrapup": 0.3098
+      },
+      "http_ms": 47.204500006046146,
+      "server_ms": 45.4
+    },
+    "v059": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1742,
+        "selfcheck": 0.3306,
+        "short_rest": 0.1889,
+        "ventilate": 0.1895,
+        "wrapup": 0.1167
+      },
+      "http_ms": 47.22649999894202,
+      "server_ms": 45.4
+    },
+    "v060": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1885,
+        "selfcheck": 0.269,
+        "short_rest": 0.2584,
+        "ventilate": 0.0903,
+        "wrapup": 0.1937
+      },
+      "http_ms": 47.16733400709927,
+      "server_ms": 45.3
+    }
+  },
+  "perturbations": {
+    "v001:co2": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2151,
+        "selfcheck": 0.2816,
+        "short_rest": 0.2099,
+        "ventilate": 0.1619,
+        "wrapup": 0.1315
+      },
+      "http_ms": 47.04987502191216,
+      "server_ms": 45.2
+    },
+    "v001:energy": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1977,
+        "selfcheck": 0.2802,
+        "short_rest": 0.2405,
+        "ventilate": 0.0816,
+        "wrapup": 0.2001
+      },
+      "http_ms": 47.12645799736492,
+      "server_ms": 45.2
+    },
+    "v001:elapsed_min": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1909,
+        "selfcheck": 0.2639,
+        "short_rest": 0.2323,
+        "ventilate": 0.1295,
+        "wrapup": 0.1834
+      },
+      "http_ms": 46.78612499265,
+      "server_ms": 45.2
+    },
+    "v001:decline_recency": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2204,
+        "selfcheck": 0.2666,
+        "short_rest": 0.2581,
+        "ventilate": 0.0954,
+        "wrapup": 0.1594
+      },
+      "http_ms": 46.100417006528005,
+      "server_ms": 44.2
+    },
+    "v001:hist_accept": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2267,
+        "selfcheck": 0.3138,
+        "short_rest": 0.2201,
+        "ventilate": 0.0911,
+        "wrapup": 0.1482
+      },
+      "http_ms": 46.50670898263343,
+      "server_ms": 44.4
+    },
+    "v002:co2": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.21,
+        "selfcheck": 0.2929,
+        "short_rest": 0.1833,
+        "ventilate": 0.1854,
+        "wrapup": 0.1284
+      },
+      "http_ms": 47.125125012826174,
+      "server_ms": 45.1
+    },
+    "v002:energy": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.183,
+        "selfcheck": 0.2523,
+        "short_rest": 0.2136,
+        "ventilate": 0.1715,
+        "wrapup": 0.1796
+      },
+      "http_ms": 47.05379199003801,
+      "server_ms": 45.1
+    },
+    "v002:elapsed_min": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1585,
+        "selfcheck": 0.2529,
+        "short_rest": 0.1769,
+        "ventilate": 0.2702,
+        "wrapup": 0.1416
+      },
+      "http_ms": 49.23845801386051,
+      "server_ms": 47.0
+    },
+    "v002:decline_recency": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1962,
+        "selfcheck": 0.3113,
+        "short_rest": 0.1812,
+        "ventilate": 0.1887,
+        "wrapup": 0.1226
+      },
+      "http_ms": 49.296542012598366,
+      "server_ms": 46.5
+    },
+    "v002:hist_accept": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2016,
+        "selfcheck": 0.2812,
+        "short_rest": 0.2068,
+        "ventilate": 0.1879,
+        "wrapup": 0.1225
+      },
+      "http_ms": 48.988458001986146,
+      "server_ms": 45.9
+    },
+    "v004:co2": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1657,
+        "selfcheck": 0.2347,
+        "short_rest": 0.2126,
+        "ventilate": 0.2714,
+        "wrapup": 0.1155
+      },
+      "http_ms": 49.632249982096255,
+      "server_ms": 46.5
+    },
+    "v004:energy": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1554,
+        "selfcheck": 0.251,
+        "short_rest": 0.2742,
+        "ventilate": 0.1132,
+        "wrapup": 0.2062
+      },
+      "http_ms": 50.30062500736676,
+      "server_ms": 47.2
+    },
+    "v004:elapsed_min": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1553,
+        "selfcheck": 0.2563,
+        "short_rest": 0.2575,
+        "ventilate": 0.1723,
+        "wrapup": 0.1586
+      },
+      "http_ms": 51.48791600367986,
+      "server_ms": 47.9
+    },
+    "v004:decline_recency": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1772,
+        "selfcheck": 0.2541,
+        "short_rest": 0.2781,
+        "ventilate": 0.1428,
+        "wrapup": 0.1478
+      },
+      "http_ms": 50.81279200385325,
+      "server_ms": 47.2
+    },
+    "v004:hist_accept": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1712,
+        "selfcheck": 0.2649,
+        "short_rest": 0.2874,
+        "ventilate": 0.1378,
+        "wrapup": 0.1386
+      },
+      "http_ms": 49.20829099137336,
+      "server_ms": 46.0
+    },
+    "v006:co2": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1824,
+        "selfcheck": 0.2893,
+        "short_rest": 0.2426,
+        "ventilate": 0.1384,
+        "wrapup": 0.1474
+      },
+      "http_ms": 50.84162499406375,
+      "server_ms": 47.5
+    },
+    "v006:energy": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1436,
+        "selfcheck": 0.192,
+        "short_rest": 0.228,
+        "ventilate": 0.2495,
+        "wrapup": 0.1869
+      },
+      "http_ms": 49.10379200009629,
+      "server_ms": 46.7
+    },
+    "v006:elapsed_min": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1678,
+        "selfcheck": 0.2148,
+        "short_rest": 0.2173,
+        "ventilate": 0.2676,
+        "wrapup": 0.1325
+      },
+      "http_ms": 47.4399579979945,
+      "server_ms": 45.2
+    },
+    "v006:decline_recency": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1622,
+        "selfcheck": 0.2292,
+        "short_rest": 0.2183,
+        "ventilate": 0.2641,
+        "wrapup": 0.1262
+      },
+      "http_ms": 47.70362499402836,
+      "server_ms": 45.4
+    },
+    "v006:hist_accept": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.176,
+        "selfcheck": 0.22,
+        "short_rest": 0.2382,
+        "ventilate": 0.2455,
+        "wrapup": 0.1203
+      },
+      "http_ms": 47.36649998812936,
+      "server_ms": 45.0
+    },
+    "v011:co2": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1051,
+        "selfcheck": 0.1761,
+        "short_rest": 0.2681,
+        "ventilate": 0.2743,
+        "wrapup": 0.1763
+      },
+      "http_ms": 47.76108299847692,
+      "server_ms": 45.5
+    },
+    "v011:energy": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1283,
+        "selfcheck": 0.2849,
+        "short_rest": 0.2752,
+        "ventilate": 0.174,
+        "wrapup": 0.1376
+      },
+      "http_ms": 47.55666700657457,
+      "server_ms": 45.3
+    },
+    "v011:elapsed_min": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1462,
+        "selfcheck": 0.2502,
+        "short_rest": 0.2894,
+        "ventilate": 0.1125,
+        "wrapup": 0.2017
+      },
+      "http_ms": 48.15112499636598,
+      "server_ms": 46.1
+    },
+    "v011:decline_recency": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1113,
+        "selfcheck": 0.2459,
+        "short_rest": 0.2978,
+        "ventilate": 0.128,
+        "wrapup": 0.217
+      },
+      "http_ms": 47.251207986846566,
+      "server_ms": 45.3
+    },
+    "v011:hist_accept": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1183,
+        "selfcheck": 0.221,
+        "short_rest": 0.3517,
+        "ventilate": 0.1213,
+        "wrapup": 0.1877
+      },
+      "http_ms": 47.339500015368685,
+      "server_ms": 45.4
+    },
+    "v014:co2": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.2337,
+        "selfcheck": 0.2638,
+        "short_rest": 0.2395,
+        "ventilate": 0.1037,
+        "wrapup": 0.1593
+      },
+      "http_ms": 46.78191599668935,
+      "server_ms": 45.0
+    },
+    "v014:energy": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1857,
+        "selfcheck": 0.1741,
+        "short_rest": 0.2381,
+        "ventilate": 0.1921,
+        "wrapup": 0.2101
+      },
+      "http_ms": 47.40654199849814,
+      "server_ms": 45.3
+    },
+    "v014:elapsed_min": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1832,
+        "selfcheck": 0.1762,
+        "short_rest": 0.21,
+        "ventilate": 0.2555,
+        "wrapup": 0.175
+      },
+      "http_ms": 48.06524998275563,
+      "server_ms": 45.9
+    },
+    "v014:decline_recency": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.2172,
+        "selfcheck": 0.2172,
+        "short_rest": 0.2183,
+        "ventilate": 0.1907,
+        "wrapup": 0.1566
+      },
+      "http_ms": 47.52745901350863,
+      "server_ms": 45.4
+    },
+    "v014:hist_accept": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.2161,
+        "selfcheck": 0.2065,
+        "short_rest": 0.2439,
+        "ventilate": 0.1842,
+        "wrapup": 0.1492
+      },
+      "http_ms": 47.732541017467156,
+      "server_ms": 45.7
+    },
+    "v018:co2": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1383,
+        "selfcheck": 0.2197,
+        "short_rest": 0.2447,
+        "ventilate": 0.2777,
+        "wrapup": 0.1196
+      },
+      "http_ms": 47.41312502301298,
+      "server_ms": 45.4
+    },
+    "v018:energy": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.121,
+        "selfcheck": 0.2418,
+        "short_rest": 0.3004,
+        "ventilate": 0.1366,
+        "wrapup": 0.2001
+      },
+      "http_ms": 48.4000830037985,
+      "server_ms": 46.0
+    },
+    "v018:elapsed_min": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1854,
+        "selfcheck": 0.2928,
+        "short_rest": 0.2636,
+        "ventilate": 0.1237,
+        "wrapup": 0.1345
+      },
+      "http_ms": 51.57579202204943,
+      "server_ms": 47.7
+    },
+    "v018:decline_recency": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1346,
+        "selfcheck": 0.278,
+        "short_rest": 0.299,
+        "ventilate": 0.1497,
+        "wrapup": 0.1388
+      },
+      "http_ms": 56.39287497615442,
+      "server_ms": 51.4
+    },
+    "v018:hist_accept": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1405,
+        "selfcheck": 0.3034,
+        "short_rest": 0.2507,
+        "ventilate": 0.1687,
+        "wrapup": 0.1366
+      },
+      "http_ms": 55.01320899929851,
+      "server_ms": 50.1
+    },
+    "v021:co2": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1411,
+        "selfcheck": 0.2404,
+        "short_rest": 0.245,
+        "ventilate": 0.2247,
+        "wrapup": 0.1487
+      },
+      "http_ms": 52.85524998907931,
+      "server_ms": 49.3
+    },
+    "v021:energy": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1749,
+        "selfcheck": 0.3443,
+        "short_rest": 0.2385,
+        "ventilate": 0.1203,
+        "wrapup": 0.1221
+      },
+      "http_ms": 48.22274998878129,
+      "server_ms": 45.9
+    },
+    "v021:elapsed_min": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1428,
+        "selfcheck": 0.2686,
+        "short_rest": 0.2576,
+        "ventilate": 0.1265,
+        "wrapup": 0.2046
+      },
+      "http_ms": 47.815625002840534,
+      "server_ms": 45.8
+    },
+    "v021:decline_recency": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1615,
+        "selfcheck": 0.3019,
+        "short_rest": 0.2612,
+        "ventilate": 0.1004,
+        "wrapup": 0.175
+      },
+      "http_ms": 47.16099999495782,
+      "server_ms": 45.2
+    },
+    "v021:hist_accept": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1574,
+        "selfcheck": 0.295,
+        "short_rest": 0.2994,
+        "ventilate": 0.0901,
+        "wrapup": 0.158
+      },
+      "http_ms": 47.783292015083134,
+      "server_ms": 45.8
+    },
+    "v023:co2": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1313,
+        "selfcheck": 0.2271,
+        "short_rest": 0.2261,
+        "ventilate": 0.2954,
+        "wrapup": 0.1201
+      },
+      "http_ms": 46.83016598573886,
+      "server_ms": 44.7
+    },
+    "v023:energy": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1281,
+        "selfcheck": 0.2459,
+        "short_rest": 0.3006,
+        "ventilate": 0.1273,
+        "wrapup": 0.1981
+      },
+      "http_ms": 48.80975000560284,
+      "server_ms": 46.3
+    },
+    "v023:elapsed_min": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1578,
+        "selfcheck": 0.3273,
+        "short_rest": 0.2443,
+        "ventilate": 0.1417,
+        "wrapup": 0.129
+      },
+      "http_ms": 48.88724998454563,
+      "server_ms": 46.1
+    },
+    "v023:decline_recency": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1422,
+        "selfcheck": 0.2898,
+        "short_rest": 0.2696,
+        "ventilate": 0.1626,
+        "wrapup": 0.1358
+      },
+      "http_ms": 51.032875024247915,
+      "server_ms": 47.1
+    },
+    "v023:hist_accept": {
+      "action": "short_rest",
+      "probabilities": {
+        "silent": 0.1352,
+        "selfcheck": 0.2644,
+        "short_rest": 0.3174,
+        "ventilate": 0.1489,
+        "wrapup": 0.1342
+      },
+      "http_ms": 48.52174999541603,
+      "server_ms": 46.1
+    },
+    "v026:co2": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1734,
+        "selfcheck": 0.297,
+        "short_rest": 0.2423,
+        "ventilate": 0.1506,
+        "wrapup": 0.1367
+      },
+      "http_ms": 47.13095800252631,
+      "server_ms": 45.3
+    },
+    "v026:energy": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1318,
+        "selfcheck": 0.2107,
+        "short_rest": 0.243,
+        "ventilate": 0.2454,
+        "wrapup": 0.1691
+      },
+      "http_ms": 47.14437498478219,
+      "server_ms": 45.3
+    },
+    "v026:elapsed_min": {
+      "action": "selfcheck",
+      "probabilities": {
+        "silent": 0.1781,
+        "selfcheck": 0.2702,
+        "short_rest": 0.2226,
+        "ventilate": 0.2126,
+        "wrapup": 0.1165
+      },
+      "http_ms": 47.22320899600163,
+      "server_ms": 45.2
+    },
+    "v026:decline_recency": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1549,
+        "selfcheck": 0.2346,
+        "short_rest": 0.2338,
+        "ventilate": 0.2478,
+        "wrapup": 0.1289
+      },
+      "http_ms": 47.933666995959356,
+      "server_ms": 46.0
+    },
+    "v026:hist_accept": {
+      "action": "ventilate",
+      "probabilities": {
+        "silent": 0.1632,
+        "selfcheck": 0.2506,
+        "short_rest": 0.2008,
+        "ventilate": 0.2567,
+        "wrapup": 0.1286
+      },
+      "http_ms": 46.75541599863209,
+      "server_ms": 45.1
+    }
+  }
+}

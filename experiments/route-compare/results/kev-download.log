@@ -1,0 +1,8 @@
+Warning: You are sending unauthenticated requests to the HF Hub. Please set a HF_TOKEN to enable higher rate limits and faster downloads.
+jaredpalmer/kev-0.8b@bf75a6a8848ea6960ff2ed108d9ed44c2941174f adapter_config.json 1273 bytes
+jaredpalmer/kev-0.8b@bf75a6a8848ea6960ff2ed108d9ed44c2941174f adapter_model.safetensors 43338624 bytes
+jaredpalmer/kev-0.8b@bf75a6a8848ea6960ff2ed108d9ed44c2941174f head.pt 2103999 bytes
+Qwen/Qwen3.5-0.8B-Base@dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68 config.json 2907 bytes
+Qwen/Qwen3.5-0.8B-Base@dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68 model.safetensors-00001-of-00001.safetensors 1746942600 bytes
+Qwen/Qwen3.5-0.8B-Base@dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68 tokenizer.json 12807196 bytes
+Qwen/Qwen3.5-0.8B-Base@dc7cdfe2ee4154fa7e30f5b51ca41bfa40174e68 tokenizer_config.json 16712 bytes

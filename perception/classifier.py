@@ -144,6 +144,8 @@ class ActivityClassifier:
         raw_pose_count,
         raw_face_count,
         camera_ok,
+        *,
+        replay=False,
     ):
         now = time.monotonic()
 
@@ -152,8 +154,9 @@ class ActivityClassifier:
         )
 
         recent_input = computer.get("recent_input")
+        empty_view = raw_pose_count == 0 and raw_face_count == 0
 
-        if not camera_ok:
+        if not camera_ok and not (replay and self.has_verified_target and empty_view):
             self.absence_started = None
 
             return self.result(
@@ -164,16 +167,10 @@ class ActivityClassifier:
         # 1. Target presence and absence handling.
         if target_status != "verified":
 
-            empty_view = (
-                raw_pose_count == 0
-                and raw_face_count == 0
-            )
-
             absence_evidence = (
                 self.has_verified_target
                 and empty_view
-                and computer_valid
-                and recent_input is False
+                and (replay or (computer_valid and recent_input is False))
             )
 
             if absence_evidence:
@@ -185,7 +182,7 @@ class ActivityClassifier:
                 if elapsed >= self.away_seconds:
                     return self.result(
                         "away",
-                        "sustained_empty_view_and_idle",
+                        "sustained_empty_view" if replay else "sustained_empty_view_and_idle",
                     )
             else:
                 self.absence_started = None

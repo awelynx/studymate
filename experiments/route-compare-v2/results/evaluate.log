@@ -1,0 +1,22 @@
+All choices frozen; tree exports agree on validation. Opening the four holdouts.
+Scored xgb/derived: test=0.9970 test_boundary=0.9635 test_shift=0.9945 test_rare=0.9717
+Scored tree_full/derived: test=0.9915 test_boundary=0.9580 test_shift=0.9885 test_rare=0.9650
+Scored tree_limited/derived: test=0.9915 test_boundary=0.9580 test_shift=0.9885 test_rare=0.9650
+Scored forest/derived: test=0.9910 test_boundary=0.9645 test_shift=0.9815 test_rare=0.9683
+Scored xgb/original: test=0.9935 test_boundary=0.9505 test_shift=0.9185 test_rare=0.9517
+Scored mlp/original: test=0.9490 test_boundary=0.8750 test_shift=0.9095 test_rare=0.8567
+Scored tree_limited/original: test=0.9675 test_boundary=0.9140 test_shift=0.8985 test_rare=0.9533
+Scored tree_full/original: test=0.9750 test_boundary=0.9165 test_shift=0.8970 test_rare=0.9567
+Scored mlp/derived: test=0.9555 test_boundary=0.8875 test_shift=0.9305 test_rare=0.8383
+Scored logreg_bins/derived: test=0.9440 test_boundary=0.8680 test_shift=0.9210 test_rare=0.8633
+Scored forest/original: test=0.9815 test_boundary=0.9325 test_shift=0.8995 test_rare=0.9317
+Scored hist/derived: test=0.9960 test_boundary=0.9785 test_shift=0.9940 test_rare=0.9133
+Scored hist/original: test=0.9935 test_boundary=0.9735 test_shift=0.9210 test_rare=0.8817
+Scored logreg_bins/original: test=0.9250 test_boundary=0.8340 test_shift=0.8715 test_rare=0.8300
+Scored logreg_pairs/derived: test=0.9280 test_boundary=0.8430 test_shift=0.9035 test_rare=0.7233
+Scored logreg_pairs/original: test=0.9010 test_boundary=0.7760 test_shift=0.8450 test_rare=0.6917
+Scored logreg/derived: test=0.8920 test_boundary=0.7930 test_shift=0.8460 test_rare=0.7033
+Scored logreg/original: test=0.8665 test_boundary=0.7605 test_shift=0.8160 test_rare=0.6933
+Scored majority/original: test=0.6815 test_boundary=0.5240 test_shift=0.5825 test_rare=0.2850
+Scored majority/derived: test=0.6815 test_boundary=0.5240 test_shift=0.5825 test_rare=0.2850
+Pure Python forest/derived: 2000/2000 exact prediction matches

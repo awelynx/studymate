@@ -1,0 +1,7 @@
+Traceback (most recent call last):
+  File "experiments/route-compare/kev_bench.py", line 182, in <module>
+    results = benchmark(read_cards(args.cards), args.python, args.results)
+              ^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^^
+  File "experiments/route-compare/kev_bench.py", line 129, in benchmark
+    raise RuntimeError(f"Kev did not start, see {log_path}")
+RuntimeError: Kev did not start, see experiments/route-compare/results/kev-server.log
