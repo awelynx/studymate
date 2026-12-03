@@ -5,6 +5,7 @@ from copy import deepcopy
 from datetime import datetime, timezone
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+from pathlib import Path
 from threading import Thread
 import time
 from types import SimpleNamespace
@@ -17,6 +18,7 @@ from studymate.agent import actions, devices
 from studymate.agent.action_types import ActionGroup, GestureParams, OUTPUT_FIELDS
 from studymate.agent.http_service import create_app, subscribe
 from studymate.agent.policy import Decision
+from studymate.agent.service import load_service_settings
 from studymate.agent.service_store import ServiceStore
 from studymate.agent.service_types import ServiceSettings
 
@@ -793,4 +795,72 @@ def test_ventilation_reminder_reads_its_decision_and_keeps_every_audited_channel
             assert filled[-1].kind == "voice" and filled[-1].synthesize
             assert service.actions.decision_plans("ventilate", plans, SimpleNamespace(snapshot={})) == plans
 
+    asyncio.run(run())
+
+
+@pytest.mark.parametrize(("mode", "outputs"), [
+    ("focus", ["display"]),
+    ("buddy", ["display", "gesture", "sound", "audio"]),
+])
+def test_demo_ventilation_uses_the_scripted_outputs(main_board, monkeypatch, mode, outputs):
+    demo = load_service_settings(Path(__file__).resolve().parents[1] / "examples" / "demo-service.toml")
+
+    async def run():
+        async with action_api(main_board, mode="live", interaction_mode=mode, voice=True,
+                              action_map=demo.action_map) as (client, service, clock, _):
+            session_id = (await client.post("/sessions/start")).raise_for_status().json()["session_id"]
+            service.db.execute(
+                "INSERT INTO decisions(decision_id,session_id,ts_ms,mode,candidate,action,variant,"
+                "config_version,snapshot,reason) VALUES('ventilation',?,?,'live','pause_check',"
+                "'suggest_break','ventilate',?,'{\"co2_ppm\":1234}','fixture')",
+                (session_id, clock[0], service.config.version),
+            )
+
+            async def synthesize(text):
+                assert text.startswith("Your CO2 is at ")
+                assert text.endswith("Open the window for a few minutes?")
+                return b"\x01\x00" * 200
+
+            monkeypatch.setattr(service.voice_dialogue, "synthesize", synthesize)
+            service.actions.dispatch("ventilation", "suggest_break", "ventilate")
+            await asyncio.gather(*service.actions.tasks)
+            assert [post[1] for post in main_board.posts] == outputs
+            assert main_board.posts[0][2]["lines"] == ["CO2 1230 ppm", "Open window?"]
+            assert all(action.result == "ok" for action in service.decision("ventilation").actions)
+
+    asyncio.run(run())
+
+
+def test_rehearsal_connects_real_outputs_without_replacing_fixture_inputs(main_board):
+    from tools.reminder_rehearsal import create_rehearsal_app
+
+    async def run():
+        previous_timeout = actions.TIMEOUT_SECONDS
+        settings = ServiceSettings(
+            main_url=main_board.url, main_action_token=TOKEN, camera_url=None,
+            environment_source="http", personal_source="http", voice_enabled=False,
+            chime_volume=0.02, decision_model_dir="missing", agent={"probes": {"count": 0}},
+        )
+        app = create_rehearsal_app(settings, ":memory:")
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as client:
+            assert actions.TIMEOUT_SECONDS == 8.0
+            fixture = {
+                "type": "EnvReading", "source": "rehearsal_fixture", "event_id": "fixture-co2",
+                "ts_ms": app.state.service.store.clock(), "data_origin": "simulated", "status": "valid",
+                "co2_ppm": 1200.0, "temperature_c": 24.0, "humidity_pct": 40.0,
+            }
+            assert (await client.post("/events", json=fixture)).json()["status"] == "accepted"
+            response = await client.post("/dashboard/actions/test", json={
+                "target": "speaker", "sound": {"name": "chime", "volume": 0.02},
+            })
+            assert response.raise_for_status().json()["actions"][0]["result"] == "ok"
+            assert main_board.posts[-1][1:3] == ("sound", {"name": "chime", "volume": 0.02})
+            assert app.state.service.settings.environment_source == "http"
+            saved = app.state.service.db.execute(
+                "SELECT data_origin FROM events WHERE event_id='fixture-co2'",
+            ).fetchone()
+            assert saved[0] == "simulated"
+        assert actions.TIMEOUT_SECONDS == previous_timeout
     asyncio.run(run())

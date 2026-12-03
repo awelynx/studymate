@@ -99,7 +99,11 @@ def hardware(monkeypatch):
     icons = []
     oled = SimpleNamespace(
         fill=lambda _: lcd.clear(), text=lambda line, *_: lcd.append(line), show=lambda: None,
-        framebuf=SimpleNamespace(fill_rect=lambda *rect: icons.append(rect)),
+        framebuf=SimpleNamespace(
+            fill_rect=lambda *rect: icons.append(rect),
+            hline=lambda *line: icons.append(line), vline=lambda *line: icons.append(line),
+            text=lambda line, *_: lcd.append(line),
+        ),
     )
     board = Board()
     controller = actuators.Actions(board, oled, int, PWM, Audio)
@@ -179,6 +183,39 @@ def test_expression_keeps_screen_until_playback_finishes(hardware):
     assert controller.display_until is None and controller.lookup("eyes")["result"] == "done"
 
 
+@pytest.mark.parametrize("expression", ["supportive", "surprised", "thinking", "relaxed", "reminder", "standby"])
+def test_new_custom_expressions_are_dispatched_as_animations(hardware, expression):
+    c = hardware.controller
+    starts = []
+    c.eyes = SimpleNamespace(start=lambda name, now: starts.append((name, now)), step=lambda *_: None)
+    assert submit(c, "custom", "display", {"expression": expression, "hold_s": 1})["result"] == "accepted"
+    assert starts == [(expression, 0)]
+    hardware.now[0] = 1000
+    c.step()
+    assert c.lookup("custom")["result"] == "done"
+
+
+@pytest.mark.parametrize("expression", ["supportive", "surprised", "thinking", "relaxed"])
+def test_new_ai_expressions_keep_lease_and_allow_reminder_preemption(hardware, expression):
+    c = hardware.controller
+    c.eyes = SimpleNamespace(start=lambda *_: None, step=lambda *_: None)
+    assert submit(c, "custom-ai", "display", {"source": "perception", "expression": expression, "hold_s": 3})["result"] == "accepted"
+    assert submit(c, "reminder", "display", {"expression": "reminder", "hold_s": 1})["result"] == "accepted"
+    assert c.lookup("custom-ai")["result"] == "done"
+    hardware.now[0] = 1000
+    c.step()
+    c.step()
+    assert c.perception_display_active() and c.display_source == "perception"
+
+
+@pytest.mark.parametrize("expression", ["reminder", "standby"])
+def test_control_expressions_cannot_be_used_as_ai_background_leases(hardware, expression):
+    c = hardware.controller
+    receipt = submit(c, "control", "display", {"source": "perception", "expression": expression, "hold_s": 3})
+    assert receipt["result"] == "error" and receipt["reason"] == "invalid_perception_display"
+    assert not c.perception_display_active()
+
+
 def test_combined_mode_icon_and_listening_resume(hardware):
     controller = hardware.controller
     assert submit(controller, "listen", "display", {"expression": "listening"})["result"] == "done"
@@ -195,6 +232,115 @@ def test_combined_mode_icon_and_listening_resume(hardware):
     assert controller.listening_shown and hardware.lcd == []
     assert submit(controller, "clear", "display", {"expression": "listening", "hold_s": 0})["result"] == "done"
     assert not controller.listening_shown
+
+
+def test_ai_face_keeps_display_after_animation_and_expires_without_updates(hardware):
+    c = hardware.controller
+    c.eyes = SimpleNamespace(start=lambda *_: None, step=lambda *_: None)
+    assert submit(c, "ai", "display", {"source": "perception", "expression": "happy", "hold_s": 3})["result"] == "accepted"
+    hardware.now[0] = 3000
+    c.step()
+    assert c.lookup("ai")["result"] == "done"
+    assert c.display_until is None and c.display_owned()
+    assert c.status()["display_owner"] == "perception"
+    reading = hardware.connect(b"GET /reading HTTP/1.1\r\n\r\n")
+    hardware.pump()
+    assert reading.json()["status"] == "valid"
+    hardware.now[0] = 15_000
+    c.step()
+    assert not c.display_owned()
+    assert c.status()["display_owner"] == "environment"
+
+
+def test_reminder_preempts_ai_and_pending_face_resumes_without_overwriting_reminder(hardware):
+    c = hardware.controller
+    c.eyes = SimpleNamespace(start=lambda *_: None, step=lambda *_: None)
+    submit(c, "ai", "display", {"source": "perception", "expression": "happy", "hold_s": 3})
+    hardware.now[0] = 1000
+    assert submit(c, "reminder", "display", {"lines": ["CO2 high"], "hold_s": 2})["result"] == "done"
+    assert c.lookup("ai")["result"] == "done"
+    assert hardware.lcd == ["CO2 high"] and c.status()["display_owner"] == "action"
+    hardware.now[0] = 2000
+    receipt = submit(c, "new-face", "display", {"source": "perception", "expression": "focus", "hold_s": 3})
+    assert receipt["result"] == "busy" and receipt["reason"] == "display_priority"
+    assert hardware.lcd == ["CO2 high"]
+    hardware.now[0] = 3000
+    c.step()
+    assert hardware.lcd == [] and c.status()["display_owner"] == "perception"
+    assert c.perception_shown_expression == "focus"
+    hardware.now[0] = 16_999
+    assert c.display_owned()
+    hardware.now[0] = 17_000
+    assert not c.display_owned()
+
+
+def test_listening_preempts_ai_and_returns_to_face_after_listening_stops(hardware):
+    c = hardware.controller
+    c.eyes = SimpleNamespace(start=lambda *_: None, step=lambda *_: None)
+    submit(c, "ai", "display", {"source": "perception", "expression": "happy", "hold_s": 3})
+    hardware.now[0] = 100
+    assert submit(c, "listen", "display", {"expression": "listening"})["result"] == "done"
+    assert c.listening_shown and c.status()["display_owner"] == "listening"
+    assert submit(c, "ai-2", "display", {"source": "perception", "expression": "focus", "hold_s": 3})["result"] == "busy"
+    assert c.listening_shown
+    submit(c, "stop-listen", "display", {"expression": "listening", "hold_s": 0})
+    c.step()
+    assert c.status()["display_owner"] == "perception" and not c.listening_shown
+
+
+def test_ai_updates_do_not_interrupt_motor_and_retries_do_not_extend_lease(hardware):
+    c = hardware.controller
+    original = {"source": "perception", "expression": "focus", "hold_s": 1}
+    submit(c, "ai", "display", original)
+    hardware.now[0] = 1000
+    c.step()
+    submit(c, "motor", "gesture", {"name": "raise_hand", "hold_s": 1})
+    active = c.active
+    assert submit(c, "ai-busy", "display", original)["result"] == "busy"
+    assert c.active is active and c.servo is not None
+    lease = c.perception_display_until
+    hardware.now[0] = 2000
+    submit(c, "ai-busy", "display", original)
+    assert c.perception_display_until == lease
+
+
+@pytest.mark.parametrize("params", [
+    {"source": "other", "expression": "focus"},
+    {"source": "perception", "lines": ["text"], "expression": "focus"},
+    {"source": "perception", "expression": "listening"},
+    {"source": "perception", "expression": "focus", "hold_s": 0},
+])
+def test_invalid_ai_update_does_not_acquire_lease(hardware, params):
+    c = hardware.controller
+    assert submit(c, "bad-ai", "display", params)["result"] == "error"
+    assert not c.perception_display_active()
+
+
+def test_ai_render_failure_releases_lease_for_environment_fallback(hardware):
+    def fail(_now):
+        raise OSError("screen disconnected")
+
+    c = hardware.controller
+    c.eyes = SimpleNamespace(start=lambda *_: None, step=fail)
+    submit(c, "ai-fail", "display", {"source": "perception", "expression": "happy", "hold_s": 3})
+    c.step()
+    assert c.lookup("ai-fail")["reason"] == "oled_write_failed"
+    assert not c.display_owned()
+
+
+def test_ai_lease_expiry_handles_micropython_tick_wrap(hardware):
+    period = 1 << 30
+    actuators.time.ticks_add = lambda a, b: (a + b) % period
+    actuators.time.ticks_diff = lambda a, b: (a - b + period // 2) % period - period // 2
+    c = hardware.controller
+    hardware.now[0] = period - 5000
+    submit(c, "ai-wrap", "display", {"source": "perception", "expression": "focus", "hold_s": 1})
+    hardware.now[0] = period - 3500
+    c.step()
+    hardware.now[0] = 1000
+    assert c.display_owned()
+    hardware.now[0] = 10_000
+    assert not c.display_owned()
 
 
 def test_adxl345_tap_registers_queue_cursor_auth_and_actuator_guard(hardware):
@@ -296,7 +442,7 @@ def test_display_gesture_deduplicates_and_deactivates_pwm(hardware):
     reading = hardware.connect(b"GET /reading HTTP/1.1\r\n\r\n")
     hardware.pump(1000)
     assert reading.json() == {"seq": 1, "status": "valid"}
-    assert hardware.pwm[-1].positions == [4915, 5407, 4915]
+    assert hardware.pwm[-1].positions == [4915, 7209, 4915]
     assert hardware.pwm[-1].closed and not controller.status()["actuators"]["servo"]["pwm_active"]
     assert controller.lookup("gesture")["result"] == "done"
     assert submit(controller, "chime", "sound", {"name": "chime"}) == busy

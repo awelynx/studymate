@@ -19,7 +19,7 @@
 | --- | --- | --- | --- |
 | OLED、SCD4x、ADXL345 | 各模块的 `SCL` | Feather `SCL` / GPIO20 | 并接，共用 100 kHz I²C |
 | OLED、SCD4x、ADXL345 | 各模块的 `SDA` | Feather `SDA` / GPIO22 | OLED `0x3C`，SCD4x `0x62`，ADXL345 `0x53` |
-| OLED、SCD4x、ADXL345 | OLED `3V`、SCD4x `VDD`、ADXL345 `VCC` | Feather `3V` | 3.3 V 供电 |
+| OLED、SCD4x、ADXL345 | OLED `3V`、SCD4x `VDD`、Adafruit ADXL345 `VIN` | Feather `3V` | 3.3 V 供电 |
 | OLED、SCD4x、ADXL345 | 各模块的 `GND` | Feather `GND` | 各模块与主板共地 |
 | MS18 舵机 | 橙黄 `Signal` | Feather `A5` / GPIO4 | 50 Hz PWM |
 | MS18 舵机 | 红 `V+`、深棕 `GND` | 外置 5 V 正极、电源负极 | 电源负极连 Feather `GND` |
@@ -31,6 +31,8 @@
 | XIAO 摄像头和麦克风 | Sense 扩展板连接器 | XIAO 板对板连接器 | 扩展板内部走线。PDM 时钟 GPIO42、数据 GPIO41 |
 
 两块板各自用 USB 供电。舵机和功放用外置稳压 5 V，外置电源与 Feather 共地，正极分开。换线前先断开 USB 和外置电源。ADXL345 与 OLED 和 SCD4x 共用 I²C，地址选择端接低电平以使用 `0x53`。[固件部署与主板动作](../firmware/README.md#主板动作) · [XIAO 摄像头和麦克风](../firmware/camera/README.md#http-与-usb)
+
+主板固件在初始化 I²C 前启用 Feather V2 的 STEMMA QT 供电。现有 GPIO20／GPIO22 和传感器地址保持一致。[Adafruit Feather V2 引脚说明](https://learn.adafruit.com/adafruit-esp32-feather-v2/pinouts)
 
 ## 设备联网、发现与鉴权
 

@@ -2,18 +2,19 @@
 
 import time
 
-from device_http import BOOT_ID, Device, LOOP_MS
-
 DEVICE = "main"
 PORT = 80
 HOSTNAME = "studymate-feather"
+QT_POWER_PIN = 2
+READY_RETRY_MS = 100
 
 
 class Readings:
-    def __init__(self, bus, sensor):
+    def __init__(self, bus, sensor, boot_id):
         self.bus = bus
         self.sensor = sensor
-        self.started = False
+        self.boot_id = boot_id
+        self.phase = "stop"
         self.sampled = time.ticks_ms()
         self.due = self.sampled
         self.seq = 0
@@ -25,23 +26,37 @@ class Readings:
         if time.ticks_diff(now, self.due) < 0:
             return
         try:
-            if not self.started:
+            if self.phase == "stop":
+                stop = getattr(self.sensor, "stop", None)
+                if stop is not None:
+                    stop(self.bus)
+                    self.phase = "start"
+                    self.schedule_after(self.sensor.STOP_SETTLE_MS)
+                    return
+                # Existing boards keep the original scd4x.py, whose start()
+                # includes the stop/settle sequence. Only two files are updated.
+                self.phase = "start"
+            if self.phase == "start":
                 self.sensor.start(self.bus)
-                self.started = True
-                self.due = time.ticks_add(time.ticks_ms(), self.sensor.PERIOD_MS)
+                self.phase = "read"
+                self.schedule_after(self.sensor.PERIOD_MS)
                 if self.state != "warming_up":
                     self.publish("warming_up")
                 return
             current = self.sensor.read(self.bus)
             if current is None:
+                self.schedule_after(READY_RETRY_MS)
                 return
             self.publish("valid", current)
         except self.sensor.CRCError:
             self.publish("crc_error")
         except OSError:
-            self.started = False
+            self.phase = "stop"
             self.publish("sensor_missing")
-        self.due = time.ticks_add(time.ticks_ms(), self.sensor.PERIOD_MS)
+        self.schedule_after(self.sensor.PERIOD_MS)
+
+    def schedule_after(self, milliseconds):
+        self.due = time.ticks_add(time.ticks_ms(), milliseconds)
 
     def publish(self, status, values=(None, None, None)):
         self.seq += 1
@@ -51,7 +66,7 @@ class Readings:
     def payload(self):
         co2, temperature, humidity = self.values
         return {
-            "boot_id": BOOT_ID, "seq": self.seq, "age_ms": max(0, time.ticks_diff(time.ticks_ms(), self.sampled)),
+            "boot_id": self.boot_id, "seq": self.seq, "age_ms": max(0, time.ticks_diff(time.ticks_ms(), self.sampled)),
             "status": self.state, "co2_ppm": co2, "temperature_c": temperature, "humidity_pct": humidity,
         }
 
@@ -69,7 +84,17 @@ def display(oled, readings, connected):
     oled.show()
 
 
+def make_accelerometer(constructor, bus, device, boot_id):
+    clock = getattr(device, "clock_ms", None)
+    if clock is None:
+        # Original on-board adxl345.py takes only (bus, boot_id).
+        return constructor(bus, boot_id)
+    return constructor(bus, clock, boot_id)
+
+
 def run():
+    from device_http import BOOT_ID, Device, LOOP_MS
+
     device = Device(DEVICE, HOSTNAME, PORT)
     # Start WLAN with as little allocated as possible on the Feather.
     device.wifi()
@@ -81,8 +106,11 @@ def run():
     from adxl345 import Accelerometer, TAP_POLL_MS
     import scd4x
 
+    # Generic MicroPython leaves the Feather V2's STEMMA QT regulator disabled.
+    Pin(QT_POWER_PIN, Pin.OUT, value=1)
+    time.sleep_ms(10)
     bus = SoftI2C(scl=Pin(20), sda=Pin(22), freq=100000)
-    readings = Readings(bus, scd4x)
+    readings = Readings(bus, scd4x, BOOT_ID)
     try:
         from ssd1306 import SSD1306_I2C
 
@@ -90,7 +118,7 @@ def run():
     except (ImportError, OSError, MemoryError):
         oled = None
         device.last_error = "oled_missing"
-    accelerometer = Accelerometer(bus, device.clock_ms, BOOT_ID)
+    accelerometer = make_accelerometer(Accelerometer, bus, device, BOOT_ID)
     actions = Actions(
         device, oled, Pin, getattr(machine, "PWM", None), getattr(machine, "I2S", None),
         before_motion=lambda: accelerometer.step(device.uptime_ms, True),
@@ -104,7 +132,7 @@ def run():
         accelerometer.step(device.uptime_ms, actions.tap_suppressed())
         actions.step()
         state = (readings.seq, connected)
-        if actions.display_until is not None or actions.listening_shown:
+        if actions.display_owned():
             shown = None
         elif oled is not None and state != shown:
             try:

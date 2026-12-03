@@ -16,7 +16,7 @@ except ImportError:
         return memoryview(buffer).cast("H")
 
 REST_NS = 1_500_000
-RAISED_NS = 1_650_000
+RAISED_NS = 2_200_000  # Large arm travel confirmed in the mounted plush tests.
 SERVO_PERIOD_NS = 20_000_000
 SERVO_SETTLE_MS = 750  # Full move at the bench before PWM was removed.
 SERVO_START_MS = 65
@@ -31,8 +31,11 @@ CHIME_STEPS = tuple(round(frequency * (1 << 24) / RATE) for frequency in CHIME_F
 TONE_FRAMES = RATE * 3 // 10
 SOUND_TOTAL = len(CHIME_FREQUENCIES) * TONE_FRAMES * 4
 RECENT_IDS = 32
+PERCEPTION_LEASE_MS = 15000
 ACTUATORS = {"display": "oled", "gesture": "servo", "sound": "speaker", "audio": "speaker"}
-EXPRESSIONS = ("blink", "happy", "tired", "listening", "focus", "buddy")
+CUSTOM_EXPRESSIONS = ("supportive", "surprised", "thinking", "relaxed", "reminder", "standby")
+ANIMATED_EXPRESSIONS = ("blink", "happy", "tired") + CUSTOM_EXPRESSIONS
+EXPRESSIONS = ANIMATED_EXPRESSIONS + ("listening", "focus", "buddy")
 SERVO_TAP_GUARD_MS = 1000
 DRIVER_ERRORS = (OSError, RuntimeError, ValueError, MemoryError)
 DISPLAY_ERRORS = DRIVER_ERRORS + (ImportError, AttributeError)
@@ -81,8 +84,17 @@ def validate_params(kind, params):
     if not isinstance(params, dict):
         raise ValueError("invalid_params")
     if kind == "display":
-        if set(params) - {"lines", "expression", "hold_s"}:
+        if set(params) - {"lines", "expression", "hold_s", "source"}:
             raise ValueError("invalid_params")
+        if "source" in params:
+            if params["source"] != "perception":
+                raise ValueError("invalid_source")
+            if (
+                "lines" in params or params.get("expression") not in EXPRESSIONS
+                or (params.get("expression") == "listening" and params.get("hold_s") in (None, 0))
+                or params.get("expression") in ("reminder", "standby")
+            ):
+                raise ValueError("invalid_perception_display")
         expression = params.get("expression")
         if "expression" in params and expression not in EXPRESSIONS:
             raise ValueError("invalid_expression")
@@ -123,6 +135,9 @@ class Actions:
         self.active = None
         self.last_action = None
         self.display_until = None
+        self.display_source = None
+        self.perception_display_until = None
+        self.perception_expression = self.perception_shown_expression = None
         self.eyes = None
         self.listening = self.listening_shown = False
         self.servo = self.audio = None
@@ -135,6 +150,48 @@ class Actions:
                 self.ready[name] = True
             except DRIVER_ERRORS:
                 self.init_errors[name] = name + "_init_failed"
+
+    def perception_display_active(self):
+        if self.perception_display_until is None:
+            return False
+        if time.ticks_diff(self.perception_display_until, time.ticks_ms()) > 0:
+            return True
+        self.clear_perception_display()
+        return False
+
+    def clear_perception_display(self):
+        self.perception_display_until = None
+        self.perception_expression = self.perception_shown_expression = None
+        if self.display_source == "perception":
+            self.display_source = None
+
+    def refresh_perception_display(self, expression):
+        self.perception_expression = expression
+        self.perception_display_until = time.ticks_add(time.ticks_ms(), PERCEPTION_LEASE_MS)
+
+    def display_owned(self):
+        return (
+            self.display_until is not None or self.listening_shown
+            or self.perception_display_active()
+        )
+
+    def interrupt_perception_display(self):
+        if self.display_source != "perception":
+            return
+        if self.active is not None and self.active["kind"] == "display":
+            self.complete()
+        self.display_until = None
+        self.display_source = None
+
+    def update_perception_display(self):
+        if not self.perception_display_active():
+            return
+        if self.listening or self.display_until is not None or self.active is not None:
+            return
+        if self.display_source != "perception" or self.perception_shown_expression != self.perception_expression:
+            self.draw_display(self.perception_expression, ())
+            self.display_source = "perception"
+            self.perception_shown_expression = self.perception_expression
 
     def open_servo(self):
         if self.pwm is None:
@@ -164,6 +221,8 @@ class Actions:
             "uptime_ms": self.device.uptime_ms,
             "last_action": self.last_action,
             "actuators": actuators,
+            "perception_display_active": self.perception_display_active(),
+            "display_owner": self.display_source or "environment",
         }
 
     def lookup(self, action_id):
@@ -202,11 +261,16 @@ class Actions:
         return None
 
     def submit(self, action_id, kind, params, expires_ms, received):
+        is_perception = kind == "display" and isinstance(params, dict) and params.get("source") == "perception"
         listening = (
             kind == "display" and isinstance(params, dict) and params.get("expression") == "listening"
             and "lines" not in params and params.get("hold_s") in (None, 0)
         )
-        previous = self.validate_start(action_id, kind, expires_ms, received, allow_busy=listening)
+        preempt_perception = kind == "display" and not is_perception and self.display_source == "perception"
+        previous = self.validate_start(
+            action_id, kind, expires_ms, received,
+            allow_busy=listening or is_perception or preempt_perception,
+        )
         if previous is not None:
             return previous
         try:
@@ -216,30 +280,53 @@ class Actions:
         name = ACTUATORS[kind]
         if not self.ready[name]:
             return self.finish(action_id, kind, "error", self.init_errors[name])
+        # A reminder may interrupt an AI animation, never an active motor/audio
+        # operation. AI updates renew their lease while a higher owner is busy.
+        if preempt_perception and not listening and self.active is not None and self.active["kind"] != "display":
+            return self.finish(action_id, kind, "busy", "busy")
         now = time.ticks_ms()
         try:
             if kind == "display":
                 expression = params.get("expression")
+                if is_perception:
+                    self.refresh_perception_display(expression)
+                    if (
+                        self.listening or self.active is not None
+                        or (self.display_until is not None and self.display_source != "perception")
+                    ):
+                        return self.finish(action_id, kind, "busy", "display_priority")
+                elif preempt_perception:
+                    self.interrupt_perception_display()
                 if listening:
                     self.listening = params.get("hold_s") != 0
                     self.update_listening()
                     return self.finish(action_id, kind, "done")
                 self.listening_shown = False
-                if expression in ("blink", "happy", "tired") and "lines" not in params:
+                if expression in ANIMATED_EXPRESSIONS and "lines" not in params:
                     if self.eyes is None:
                         try:
                             from oled_eyes import Eyes
                             self.eyes = Eyes(self.oled)
                         except ImportError:
+                            if is_perception:
+                                self.clear_perception_display()
                             return self.finish(action_id, kind, "error", "expression_unavailable")
                         except (AttributeError, ValueError):
+                            if is_perception:
+                                self.clear_perception_display()
                             return self.finish(action_id, kind, "error", "oled_write_failed")
                     self.eyes.start(expression, now)
                     self.display_until = time.ticks_add(now, int(params["hold_s"] * 1000))
                     self.active = {"id": action_id, "kind": kind, "phase": "expression"}
+                    self.display_source = "perception" if is_perception else "action"
+                    if is_perception:
+                        self.perception_shown_expression = expression
                     return self.receipt(action_id, kind, "accepted")
                 self.draw_display(expression, params.get("lines", ()))
                 self.display_until = time.ticks_add(now, int(params["hold_s"] * 1000))
+                self.display_source = "perception" if is_perception else "action"
+                if is_perception:
+                    self.perception_shown_expression = expression
                 return self.finish(action_id, kind, "done")
             if self.before_motion is not None:
                 self.before_motion()
@@ -254,6 +341,9 @@ class Actions:
                 self.audio = self.open_audio()
                 self.active = self.audio_action(action_id, kind, volume=params["volume"])
         except DISPLAY_ERRORS:
+            if is_perception:
+                self.clear_perception_display()
+                self.display_until = None
             if kind != "display":
                 self.close_drivers()
             return self.finish(action_id, kind, "error", name + "_write_failed")
@@ -290,8 +380,11 @@ class Actions:
         if self.display_until is None and self.listening and not self.listening_shown:
             self.draw_display("listening", ())
             self.listening_shown = True
+            self.display_source = "listening"
         elif not self.listening:
             self.listening_shown = False
+            if self.display_source == "listening":
+                self.display_source = None
 
     def start_audio(self, action_id, length, expires_ms, received):
         previous = self.validate_start(action_id, "audio", expires_ms, received)
@@ -372,10 +465,15 @@ class Actions:
         now = time.ticks_ms()
         if self.display_until is not None and time.ticks_diff(now, self.display_until) >= 0:
             self.display_until = None
+            if self.display_source == "action":
+                self.display_source = None
         try:
             self.update_listening()
+            self.update_perception_display()
         except DISPLAY_ERRORS:
             self.listening = self.listening_shown = False
+            self.clear_perception_display()
+            self.display_source = None
             self.device.last_error = "oled_write_failed"
         active = self.active
         if active is None:
@@ -391,6 +489,8 @@ class Actions:
                         self.eyes.step(now)
                     except (AttributeError, ValueError):
                         self.display_until = None
+                        if self.display_source == "perception":
+                            self.clear_perception_display()
                         self.complete("oled_write_failed")
             elif kind == "gesture":
                 if time.ticks_diff(now, active["due"]) < 0:
@@ -420,4 +520,6 @@ class Actions:
         except DRIVER_ERRORS:
             if kind == "display":
                 self.display_until = None
+                if self.display_source == "perception":
+                    self.clear_perception_display()
             self.complete(ACTUATORS[kind] + "_write_failed")

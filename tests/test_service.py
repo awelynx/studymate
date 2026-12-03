@@ -73,9 +73,14 @@ def test_demo_config_and_health_differences(tmp_path, monkeypatch):
     async def run():
         mvp = load_service_settings(EXAMPLES / "mvp-service.toml")
         demo = load_service_settings(EXAMPLES / "demo-service.toml")
-        assert mvp.model_dump(exclude={"config_profile", "agent", "consolidation_min_minutes"}) == demo.model_dump(
-            exclude={"config_profile", "agent", "consolidation_min_minutes"},
-        )
+        demo_only = {"config_profile", "agent", "consolidation_min_minutes", "action_map"}
+        assert mvp.model_dump(exclude=demo_only) == demo.model_dump(exclude=demo_only)
+        assert mvp.action_map.keys() == demo.action_map.keys()
+        assert all(demo.action_map[name] == mvp.action_map[name] for name in mvp.action_map if name != "ventilate")
+        assert mvp.action_map["ventilate"].gesture is None
+        assert demo.action_map["ventilate"].gesture.name == "raise_hand"
+        assert demo.action_map["ventilate"].display is not None
+        assert demo.action_map["ventilate"].voice
         expected = {
             "agent.policy.cooldown_seconds": (300, 60),
             "agent.policy.max_suggestions": (3, 6),

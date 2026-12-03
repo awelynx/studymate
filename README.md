@@ -40,6 +40,8 @@ npm --prefix web ci && npm --prefix web run build && uv run --locked sm --db dat
 
 ### 接入硬件
 
+环境与学习节奏模块的显示优先级、跨电脑状态转发、实板联调和数据采集见 [反馈联调说明](docs/feedback-integration.md)。
+
 1. 按接线表部署主板和摄像头板固件，并将电脑和两块板接入同一网络。用 USB 连接两块板，运行 `uv run --locked sm devices find` 完成设备登记及鉴权配置。 [硬件接线](docs/hardware.md) · [固件部署](firmware/README.md)
 2. 安装 FFmpeg。macOS 上使用 XGBoost 时安装 `libomp`。运行 `npm --prefix web ci && npm --prefix web run build` 构建面板，再运行 `uv run --locked --extra perception python -m perception.download_models` 准备感知模型。 [感知与登记](docs/perception.md)
 3. 按语音文档安装本机识别模型、Ollama 与语音合成后端，然后构建固定播报。将示例配置复制到本机，设置声线并使用同一份配置构建播报和启动服务。该配置使用摄像头板麦克风和本机语音引擎。 [语音配置](docs/voice.md)

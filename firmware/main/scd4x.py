@@ -4,6 +4,7 @@ import time
 
 ADDRESS = 0x62
 PERIOD_MS = 5000
+STOP_SETTLE_MS = 500
 
 
 def crc(data):
@@ -27,10 +28,12 @@ def words(data):
         yield (pair[0] << 8) | pair[1]
 
 
-def start(bus):
+def stop(bus):
     # The sensor can still be in periodic mode after a MicroPython reset.
     bus.writeto(ADDRESS, b"\x3f\x86")
-    time.sleep_ms(500)
+
+
+def start(bus):
     bus.writeto(ADDRESS, b"\x21\xb1")
 
 

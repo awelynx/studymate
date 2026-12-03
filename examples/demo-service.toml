@@ -34,3 +34,11 @@ auto_away_rest_seconds = 30
 
 [agent.probes]
 count = 0
+
+# Final-video scene 3. Focus mode keeps only the OLED output automatically.
+[action_map.ventilate]
+expression = "blink"
+display = { lines = ["CO2 is high", "Open window?"] }
+gesture = { name = "raise_hand", hold_s = 3.0 }
+sound = { name = "chime" }
+voice = "Carbon dioxide is high. Please open a window."
