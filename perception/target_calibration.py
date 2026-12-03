@@ -26,11 +26,11 @@ PREPARE_SECONDS = 8
 SAMPLE_INTERVAL = 0.2
 
 STAGES = [
-    ("screen_reading", "Read screen without input", 10),
-    ("screen_typing", "Use keyboard and mouse", 10),
-    ("paper_study", "Read paper or write notes", 10),
-    ("pause", "Pause studying", 10),
-    ("away", "Leave your study seat", 10),
+    ("screen_reading", "Read screen without input", 20),
+    ("screen_typing", "Use keyboard and mouse", 20),
+    ("paper_study", "Read paper or write notes", 20),
+    ("pause", "Pause studying", 20),
+    ("away", "Leave your study seat", 20),
 ]
 
 FEATURE_NAMES = [
@@ -96,15 +96,35 @@ def collect_stage(
     samples = []
     started_at = None
     next_sample = 0
+    disconnected_at = None
+    reconnect_timeout = 60
 
     tracker.reset()
     extractor.reset()
 
     while True:
+        read_started = time.monotonic()
         success, frame = camera.read()
 
-        if not success:
-            raise RuntimeError("Camera unavailable")
+        if not success or frame is None:
+            if disconnected_at is None:
+                disconnected_at = read_started
+                print(f"[{label}] Camera disconnected. Waiting for recovery...")
+            if cv2.waitKey(1) & 0xFF == ord("q"):
+                raise KeyboardInterrupt
+            if time.monotonic() - disconnected_at >= reconnect_timeout:
+                raise RuntimeError("Camera unavailable for 60 seconds")
+            time.sleep(0.1)
+            continue
+
+        if disconnected_at is not None:
+            downtime = time.monotonic() - disconnected_at
+            if started_at is not None:
+                started_at += downtime
+            if next_sample > 0:
+                next_sample += downtime
+            tracker.reset()
+            disconnected_at = None
 
         faces = verifier.detect_faces(frame)
 
@@ -261,6 +281,23 @@ def summarize_samples(samples):
     }
 
 
+def check_stage_quality(label, samples):
+    state = summarize_samples(samples)
+    issues = []
+
+    if state["sample_count"] < 10:
+        issues.append(f"Too few samples: {state['sample_count']} / 10")
+    if state["computer_valid_rate"] < 0.8:
+        issues.append("Invalid computer signal")
+    if label == "away":
+        if state["verified_rate"] > 0 or state["tracked_rate"] > 0:
+            issues.append("Target still associated during away")
+    elif state["valid_pose_rate"] < 0.6:
+        issues.append(f"Low visual coverage: {state['valid_pose_rate']:.1%}")
+
+    return state, issues
+
+
 def main():
     parser = argparse.ArgumentParser()
 
@@ -292,17 +329,33 @@ def main():
         enroll_target(camera, verifier)
 
         for label, instruction, duration in STAGES:
-            collected[label] = collect_stage(
-                camera,
-                detector,
-                verifier,
-                tracker,
-                extractor,
-                computer,
-                label,
-                instruction,
-                duration,
-            )
+            attempt = 0
+            while True:
+                attempt += 1
+                print(f"\nStage: {label} | Attempt: {attempt}")
+                samples = collect_stage(
+                    camera,
+                    detector,
+                    verifier,
+                    tracker,
+                    extractor,
+                    computer,
+                    label,
+                    instruction,
+                    duration,
+                )
+                state, issues = check_stage_quality(label, samples)
+                print(f"Samples: {state['sample_count']}")
+                print(f"Visual coverage: {state['valid_pose_rate']:.1%}")
+                print(f"Valid computer signal: {state['computer_valid_rate']:.1%}")
+
+                if not issues:
+                    collected[label] = samples
+                    break
+
+                for issue in issues:
+                    print("-", issue)
+                print("Stage failed quality check. Press SPACE to retry or Q to quit.")
 
         profile = {
             "calibration_version": 2,

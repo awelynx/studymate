@@ -20,15 +20,26 @@ EXPRESSIONS = (
     "listening",
     "focus",
     "buddy",
+    "supportive",
+    "surprised",
+    "thinking",
+    "relaxed",
+    "reminder",
+    "standby",
 )
 
 EXPRESSION_MAP = {
     "neutral": "blink",
     "happy": "happy",
-    "supportive": "buddy",
-    "surprised": "blink",
+    "supportive": "supportive",
+    "surprised": "surprised",
 }
 
+ACTIVITY_MAP = {
+    "screen_study": "focus",
+    "paper_study": "thinking",
+    "pause": "relaxed",
+}
 
 class OLEDController:
 
@@ -128,12 +139,21 @@ def read_expression():
         if state.get("activity") == "away":
             return None
 
-        if not state.get("expression_valid"):
-            return None
-
         hint = state.get("robot_expression_hint")
+        activity = state.get("activity")
+        expression_valid = state.get("expression_valid")
 
-        return EXPRESSION_MAP.get(hint)
+        # Facial expressions take priority.
+        if expression_valid and hint in ("happy", "supportive", "surprised"):
+            return EXPRESSION_MAP.get(hint)
+
+        # Otherwise, respond to stable study activity.
+        if state.get("decision_ready") and not state.get("transition_pending"):
+            expression = ACTIVITY_MAP.get(activity)
+            if expression is not None:
+                return expression
+
+        return EXPRESSION_MAP.get(hint) if expression_valid else None
 
     except (
         OSError,

@@ -4,6 +4,8 @@ import math
 import struct
 import time
 
+from oled_eyes import CUSTOM_EXPRESSIONS
+
 try:
     import micropython
 except ImportError:
@@ -33,7 +35,8 @@ SOUND_TOTAL = len(CHIME_FREQUENCIES) * TONE_FRAMES * 4
 RECENT_IDS = 32
 PERCEPTION_LEASE_MS = 15000
 ACTUATORS = {"display": "oled", "gesture": "servo", "sound": "speaker", "audio": "speaker"}
-EXPRESSIONS = ("blink", "happy", "tired", "listening", "focus", "buddy")
+ANIMATED_EXPRESSIONS = ("blink", "happy", "tired") + CUSTOM_EXPRESSIONS
+EXPRESSIONS = ANIMATED_EXPRESSIONS + ("listening", "focus", "buddy")
 SERVO_TAP_GUARD_MS = 1000
 DRIVER_ERRORS = (OSError, RuntimeError, ValueError, MemoryError)
 DISPLAY_ERRORS = DRIVER_ERRORS + (ImportError, AttributeError)
@@ -94,6 +97,7 @@ def validate_params(kind, params):
                     params.get("expression") == "listening"
                     and params.get("hold_s") in (None, 0)
                 )
+                or params.get("expression") in ("reminder", "standby")
             ):
                 raise ValueError("invalid_perception_display")
         expression = params.get("expression")
@@ -137,6 +141,8 @@ class Actions:
         self.last_action = None
         self.display_until = None
         self.perception_display_until = None
+        self.perception_expression = None
+        self.display_source = None
         self.eyes = None
         self.listening = self.listening_shown = False
         self.servo = self.audio = None
@@ -156,12 +162,39 @@ class Actions:
         if time.ticks_diff(self.perception_display_until, time.ticks_ms()) > 0:
             return True
         self.perception_display_until = None
+        self.perception_expression = None
         return False
 
-    def refresh_perception_display(self):
+    def display_owned(self):
+        return (
+            self.display_until is not None
+            or self.listening_shown
+            or self.perception_display_active()
+        )
+
+    def refresh_perception_display(self, expression):
+        self.perception_expression = expression
         self.perception_display_until = time.ticks_add(
             time.ticks_ms(), PERCEPTION_LEASE_MS,
         )
+
+    def interrupt_perception_display(self):
+        if self.display_source != "perception":
+            return
+        self.display_until = None
+        self.display_source = None
+        if self.active is not None and self.active["kind"] == "display":
+            self.complete()
+
+    def update_perception_display(self):
+        if (
+            self.perception_display_active()
+            and self.display_until is None
+            and not self.listening
+            and self.display_source != "perception"
+        ):
+            self.draw_display(self.perception_expression, ())
+            self.display_source = "perception"
 
     def open_servo(self):
         if self.pwm is None:
@@ -234,7 +267,18 @@ class Actions:
             kind == "display" and isinstance(params, dict) and params.get("expression") == "listening"
             and "lines" not in params and params.get("hold_s") in (None, 0)
         )
-        previous = self.validate_start(action_id, kind, expires_ms, received, allow_busy=listening)
+        display_override = (
+            kind == "display" and isinstance(params, dict)
+            and params.get("source") is None and "lines" not in params
+            and params.get("expression") in ("reminder", "listening")
+        )
+        preemptible = self.display_source == "perception" and (
+            self.active is not None and self.active["kind"] == "display"
+        )
+        previous = self.validate_start(
+            action_id, kind, expires_ms, received,
+            allow_busy=listening or (display_override and preemptible),
+        )
         if previous is not None:
             return previous
         try:
@@ -249,14 +293,26 @@ class Actions:
             if kind == "display":
                 expression = params.get("expression")
                 is_perception = params.get("source") == "perception"
-                if not is_perception and not listening and self.perception_display_active():
+                if not is_perception and not display_override and self.perception_display_active():
                     return self.finish(action_id, kind, "busy", "perception_priority")
+                if is_perception and (
+                    self.listening or self.display_source in ("reminder", "listening")
+                ):
+                    return self.finish(action_id, kind, "busy", "display_override")
                 if listening:
                     self.listening = params.get("hold_s") != 0
+                    if self.listening:
+                        self.interrupt_perception_display()
                     self.update_listening()
+                    self.update_perception_display()
                     return self.finish(action_id, kind, "done")
+                if display_override:
+                    self.interrupt_perception_display()
                 self.listening_shown = False
-                if expression in ("blink", "happy", "tired") and "lines" not in params:
+                display_source = (
+                    "perception" if is_perception else expression if display_override else None
+                )
+                if expression in ANIMATED_EXPRESSIONS and "lines" not in params:
                     if self.eyes is None:
                         try:
                             from oled_eyes import Eyes
@@ -267,14 +323,16 @@ class Actions:
                             return self.finish(action_id, kind, "error", "oled_write_failed")
                     self.eyes.start(expression, now)
                     self.display_until = time.ticks_add(now, int(params["hold_s"] * 1000))
+                    self.display_source = display_source
                     self.active = {"id": action_id, "kind": kind, "phase": "expression"}
                     if is_perception:
-                        self.refresh_perception_display()
+                        self.refresh_perception_display(expression)
                     return self.receipt(action_id, kind, "accepted")
                 self.draw_display(expression, params.get("lines", ()))
                 self.display_until = time.ticks_add(now, int(params["hold_s"] * 1000))
+                self.display_source = display_source
                 if is_perception:
-                    self.refresh_perception_display()
+                    self.refresh_perception_display(expression)
                 return self.finish(action_id, kind, "done")
             if self.before_motion is not None:
                 self.before_motion()
@@ -322,9 +380,6 @@ class Actions:
         self.oled.show()
 
     def update_listening(self):
-        if self.perception_display_active():
-            self.listening_shown = False
-            return
         if self.display_until is None and self.listening and not self.listening_shown:
             self.draw_display("listening", ())
             self.listening_shown = True
@@ -410,8 +465,10 @@ class Actions:
         now = time.ticks_ms()
         if self.display_until is not None and time.ticks_diff(now, self.display_until) >= 0:
             self.display_until = None
+            self.display_source = None
         try:
             self.update_listening()
+            self.update_perception_display()
         except DISPLAY_ERRORS:
             self.listening = self.listening_shown = False
             self.device.last_error = "oled_write_failed"
@@ -429,6 +486,7 @@ class Actions:
                         self.eyes.step(now)
                     except (AttributeError, ValueError):
                         self.display_until = None
+                        self.display_source = None
                         self.complete("oled_write_failed")
             elif kind == "gesture":
                 if time.ticks_diff(now, active["due"]) < 0:
@@ -458,4 +516,5 @@ class Actions:
         except DRIVER_ERRORS:
             if kind == "display":
                 self.display_until = None
+                self.display_source = None
             self.complete(ACTUATORS[kind] + "_write_failed")
