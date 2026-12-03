@@ -168,9 +168,10 @@ def test_replay_model_is_deterministic_and_shadow_only(decision_model, tmp_path)
         database = tmp_path / f"{name}.sqlite"
         assert main(["--db", str(database), "replay", str(events), "--decision-model"]) == 0
         with sqlite3.connect(database) as db:
+            db.row_factory = sqlite3.Row
             assert db.execute("SELECT COUNT(*) FROM outputs").fetchone()[0] == 0
             rows = db.execute("SELECT * FROM decisions ORDER BY ts_ms,decision_id").fetchall()
-            assert any(json.loads(row[-2])["decision_diagnostics"]["probabilities"] for row in rows)
+            assert any(json.loads(row["snapshot"])["decision_diagnostics"]["probabilities"] for row in rows)
             results.append(rows)
     assert results[0] == results[1]
 

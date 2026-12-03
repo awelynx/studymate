@@ -20,7 +20,7 @@ const collapsedStore = {
   },
 };
 
-const useCollapsed = () => useSyncExternalStore(collapsedStore.subscribe, collapsedStore.get);
+const useCollapsed = () => useSyncExternalStore(collapsedStore.subscribe, collapsedStore.get, collapsedStore.get);
 
 export const PROBE_CARD_ID = "probe-card";
 

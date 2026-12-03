@@ -82,6 +82,11 @@ class DecisionModel:
     encoding: Encoding
     env_defaults: dict[str, float]
     np: object
+    sha256: str | None = None
+
+    def margins(self, cards):
+        vectors = self.np.asarray([self.encoding.vector(card) for card in cards], dtype=float)
+        return self.booster.inplace_predict(vectors, predict_type="margin")
 
     def predict(self, card: dict) -> Prediction:
         vector = self.encoding.vector(card)
@@ -118,6 +123,6 @@ def load_decision_model(directory: str | Path = DEFAULT_MODEL_DIR) -> tuple[Deci
         booster.load_model(directory / MODEL_FILE)
         if booster.num_features() != len(encoding.names):
             return None, "model_incompatible"
-        return DecisionModel(booster, encoding, env_defaults, np), None
+        return DecisionModel(booster, encoding, env_defaults, np, card["model_sha256"]), None
     except (OSError, ValueError, KeyError, TypeError):
         return None, "model_invalid"

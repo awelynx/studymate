@@ -34,11 +34,11 @@ def session(at, action="start", goal=20):
 
 
 def person(at, label="paper_study", quality=1):
-    return event(PERSON, at, "muyun", label=label, quality=quality)
+    return event(PERSON, at, "camera_board", label=label, quality=quality)
 
 
 def air(at, co2=660, status="valid"):
-    return event(ENV, at, "jinglin", co2_ppm=co2, temperature_c=22, humidity_pct=40, status=status)
+    return event(ENV, at, "environment_board", co2_ppm=co2, temperature_c=22, humidity_pct=40, status=status)
 
 
 def test_ingest_deduplicates_across_connections_and_rejects_content(tmp_path, monkeypatch):
@@ -291,7 +291,7 @@ def test_late_signal_keeps_original_and_received_times_and_rebuilds_in_arrival_o
         assert snapshot["person_ts_ms"] == 19_000
         assert snapshot["state_since_ms"] == 35_001
         row = store.db.execute(
-            "SELECT ts_ms,received_ms,applied_ms FROM events WHERE event_id='muyun-18000'",
+            "SELECT ts_ms,received_ms,applied_ms FROM events WHERE event_id='camera_board-18000'",
         ).fetchone()
         assert row[:] == (18_000, 22_000, 20_001)
         rebuilt = Agent(store, CONFIG, replay=True)

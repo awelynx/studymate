@@ -8,7 +8,7 @@ from urllib.parse import urlsplit
 import httpx
 from pydantic import Field, model_validator
 
-from .service_types import Payload
+from .service_types import EnrollmentResult, Payload, PerceptionEnrollment
 
 
 SourceID = Annotated[str, Field(pattern=r"^[A-Za-z0-9][A-Za-z0-9_:-]{0,63}$")]
@@ -67,7 +67,25 @@ class SourceSwitch(Payload):
 class Enrollment(Payload):
     reachable: bool
     ok: bool = False
-    error: Literal["perception_unconfigured", "perception_unavailable", "enroll_timeout", "source_busy"] | None = None
+    error: Literal[
+        "perception_unconfigured", "perception_unavailable", "enroll_timeout", "source_busy",
+        "clear_timeout", "enrollment_clear_failed",
+    ] | None = None
+
+
+class EnrollmentRequest(Enrollment):
+    enrollment_id: str
+
+
+class EnrollmentState(Payload):
+    observed_ms: int
+    enrolled: bool
+    enrollment: PerceptionEnrollment | None
+    enrollment_reason: str | None
+
+
+class EnrollmentObservation(EnrollmentState):
+    attempt: EnrollmentResult
 
 
 class VideoControl:
@@ -81,20 +99,49 @@ class VideoControl:
     async def switch(self, selection: SourceSelection) -> SourceSwitch:
         return await self.request("POST", "/control/source", SourceSwitch, selection.model_dump())
 
-    async def enroll(self) -> Enrollment:
+    async def enroll(self, enrollment_id: str) -> EnrollmentRequest:
+        result, active_id = await self.enrollment_request(
+            "POST", 202, "enroll_timeout", headers={"X-StudyMate-Enrollment-Id": enrollment_id},
+        )
+        if result.error == "source_busy":
+            if active_id is None or not re.fullmatch(r"[0-9a-f]{32}", active_id):
+                return EnrollmentRequest(enrollment_id=enrollment_id, reachable=False, error="perception_unavailable")
+            enrollment_id = active_id
+        return EnrollmentRequest(enrollment_id=enrollment_id, **result.model_dump())
+
+    async def clear_enrollment(self) -> Enrollment:
+        result, _ = await self.enrollment_request("DELETE", 204, "clear_timeout")
+        return result
+
+    async def enrollment_request(self, method, success, timeout_error, **kwargs) -> tuple[Enrollment, str | None]:
         if self.port is None:
-            return Enrollment(reachable=False, error="perception_unconfigured")
+            return Enrollment(reachable=False, error="perception_unconfigured"), None
         try:
-            response = await self.send("POST", "/control/enroll", self.switch_timeout)
-            if response.status_code == 202:
-                return Enrollment(reachable=True, ok=True)
+            response = await self.send(method, "/control/enroll", self.switch_timeout, **kwargs)
+            if response.status_code == success:
+                return Enrollment(reachable=True, ok=True), None
             if response.status_code == 503:
-                return Enrollment(reachable=True, error="source_busy")
+                return Enrollment(reachable=True, error="source_busy"), response.headers.get("X-StudyMate-Enrollment-Id")
+            if method == "DELETE" and response.status_code == 500:
+                return Enrollment(reachable=True, error="enrollment_clear_failed"), None
         except (TimeoutError, httpx.TimeoutException):
-            return Enrollment(reachable=False, error="enroll_timeout")
+            return Enrollment(reachable=False, error=timeout_error), None
         except httpx.HTTPError:
             pass
-        return Enrollment(reachable=False, error="perception_unavailable")
+        return Enrollment(reachable=False, error="perception_unavailable"), None
+
+    async def enrollment_result(self, enrollment_id: str, *, cancel=False) -> EnrollmentObservation | None:
+        if self.port is None:
+            return None
+        try:
+            response = await self.send("DELETE" if cancel else "GET", f"/control/enroll/{enrollment_id}", 1)
+            if response.status_code == 200:
+                result = EnrollmentObservation.model_validate_json(response.content)
+                if result.attempt.enrollment_id == enrollment_id:
+                    return result
+        except (TimeoutError, httpx.HTTPError, ValueError):
+            pass
+        return None
 
     async def send(self, method, path, timeout, **kwargs):
         async with asyncio.timeout(timeout), httpx.AsyncClient(

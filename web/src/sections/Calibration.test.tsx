@@ -31,9 +31,9 @@ describe("calibration", () => {
     expect(calibrationOf({ ...running, status: "starting", calibration: null }, { calibration_source_mismatch: true })).toBeNull();
   });
 
-  it("missing: still 「运行中」, preview usable, enrolment offered until the snapshot says enrolled", () => {
+  it("missing: still 「运行中」, preview usable, enrolment offered until the status says enrolled", () => {
     expect(perceptionView(missing)).toMatchObject({ label: "运行中", tone: "ok", blocksVideo: false, needsAction: false, canEnroll: true });
-    expect(perceptionView(missing, true).canEnroll).toBe(false);
+    expect(perceptionView({ ...missing, enrolled: true }).canEnroll).toBe(false);
     expect(perceptionView(running).canEnroll).toBe(false);
     expect(perceptionView(mismatch).canEnroll).toBe(false);
   });

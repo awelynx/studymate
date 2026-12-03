@@ -31,12 +31,71 @@ def test_dashboard_config_returns_optional_video_preview_url(tmp_path):
         {"target": "servo", "kind": "gesture"},
         {"target": "speaker", "kind": "sound"},
     ]
-    assert asyncio.run(run(ServiceSettings(**base))) == {"video_preview_url": None, "manual_group": manual_group}
-    configured = ServiceSettings(**base, voice_enabled=True, video_preview_url="http://127.0.0.1:8081/stream.mjpg")
+    assert asyncio.run(run(ServiceSettings(**base))) == {
+        "video_preview_url": None, "manual_group": manual_group, "manual_actions_configured": False,
+    }
+    configured = ServiceSettings(
+        **base, voice_enabled=True, video_preview_url="http://127.0.0.1:8081/stream.mjpg", main_action_token="fixture",
+    )
     assert asyncio.run(run(configured)) == {
         "video_preview_url": "http://127.0.0.1:8081/stream.mjpg",
         "manual_group": [*manual_group, {"target": "speaker", "kind": "voice"}],
+        "manual_actions_configured": True,
     }
+
+
+def test_camera_preview_requires_a_dashboard_request_and_configured_camera():
+    async def run():
+        app = create_app(":memory:", settings=ServiceSettings(personal_source="http"), force_fake=True, clock=lambda: NOW)
+        async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            assert (await client.get("/dashboard/camera-preview")).status_code == 422
+            response = await client.get("/dashboard/camera-preview", headers={"X-StudyMate-Preview": "1"})
+            assert (response.status_code, response.json()["detail"]) == (503, "camera_unconfigured")
+            assert (await client.get("/dashboard/camera-preview/status")).json() == {
+                "status": "camera_unavailable", "retrying": False, "since_ms": NOW, "server_now_ms": NOW,
+                "next_retry_ms": None, "remaining_seconds": None,
+                "reason": "camera_unconfigured", "error": "camera_unconfigured",
+            }
+
+    asyncio.run(run())
+
+
+def test_dashboard_accelerometer_relays_feather_json(monkeypatch):
+    async def run():
+        app = create_app(":memory:", force_fake=True, clock=lambda: NOW)
+        app.state.service = SimpleNamespace(devices=SimpleNamespace(main=SimpleNamespace(url="http://feather.local")))
+        axes = [-0.3, 0.1, -0.95]
+        body = {"status": "valid", "axes_g": axes, "device_ms": 123_000, "age_ms": 25, "data_origin": "real"}
+
+        def feather(request):
+            assert str(request.url) == "http://feather.local/motion"
+            return httpx.Response(200, json=body)
+
+        client_type = httpx.AsyncClient
+        async with client_type(transport=httpx.ASGITransport(app=app), base_url="http://test") as client:
+            monkeypatch.setattr(httpx, "AsyncClient", lambda **kwargs: client_type(transport=httpx.MockTransport(feather), **kwargs))
+            response = (await client.get("/dashboard/accelerometer")).raise_for_status()
+            assert response.json() == {"status": "valid", "axes_g": axes, "device_ms": 123_000,
+                                       "ts_ms": NOW - 25, "data_origin": "real"}
+            assert response.headers["Cache-Control"] == "no-store"
+            body.pop("age_ms")
+            assert (await client.get("/dashboard/accelerometer")).status_code == 503
+
+            body.pop("device_ms")
+            legacy = (await client.get("/dashboard/accelerometer")).raise_for_status().json()
+            assert legacy == {"status": "valid", "axes_g": axes, "device_ms": None,
+                              "ts_ms": None, "data_origin": "real"}
+
+            body.clear()
+            body.update(status="warming_up", device_ms=None, age_ms=None, data_origin="real")
+            idle = (await client.get("/dashboard/accelerometer")).raise_for_status().json()
+            assert idle == {"status": "warming_up", "axes_g": None, "device_ms": None,
+                            "ts_ms": None, "data_origin": "real"}
+
+            body["status"] = "valid"
+            assert (await client.get("/dashboard/accelerometer")).status_code == 503
+
+    asyncio.run(run())
 
 
 NOW = 1_800_000_000_000
@@ -346,8 +405,10 @@ def test_dashboard_stream_latest_cursor_and_resume_header(monkeypatch):
             service.db.execute("DELETE FROM service_events WHERE seq=?", (last,))
             health = (await client.get("/health")).raise_for_status().json()
             assert health["latest_event_seq"] == last
-            response = await client.get("/events/stream?after=latest")
+            response = await client.get("/events/stream", params={"after": "latest", "epoch": health["epoch"]})
             assert response.status_code == 200 and f"id: {last + 1}\n" in response.text
+            assert response.headers["X-StudyMate-Epoch"] == health["epoch"]
+            assert json.loads(response.text.split("data: ", 1)[1])["epoch"] == health["epoch"]
             assert "new" in response.text and "old" not in response.text
             resumed = await client.get("/events/stream?after=latest", headers={"Last-Event-ID": str(first)})
             assert f"id: {last + 1}\n" in resumed.text

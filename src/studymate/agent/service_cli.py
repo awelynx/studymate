@@ -98,6 +98,18 @@ def voice_command(port, args):
         return 0
 
 
+def rollback_adapter(port, version):
+    with httpx.Client(base_url=f"http://127.0.0.1:{port}", timeout=6, trust_env=False) as client:
+        try:
+            response = client.post("/decision-model/rollback", json={"version": version, "source": "cli"})
+            response.raise_for_status()
+        except httpx.HTTPStatusError as error:
+            raise ValueError(f"adapter rollback returned HTTP {error.response.status_code}") from None
+        except httpx.RequestError as error:
+            raise ValueError(f"adapter rollback request failed ({type(error).__name__})") from None
+    print(json.dumps(response.json()))
+
+
 def service_command(args) -> None:
     from .service import load_service_settings
 
@@ -125,6 +137,10 @@ def service_command(args) -> None:
                 return
             if args.command == "rebuild-profile":
                 response = client.post("/profile/rebuild")
+            elif args.command == "perception":
+                response = client.delete("/dashboard/perception/enroll", timeout=settings.video_source_switch_timeout_seconds + 2)
+                if response.is_success and not response.json()["ok"]:
+                    raise ValueError(f"enrollment clear failed: {response.json()['error']}")
             elif args.command == "recompute":
                 response = client.post(f"/records/{args.session_id}/recompute")
             elif args.session_id is not None:

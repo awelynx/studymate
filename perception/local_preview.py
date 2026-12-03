@@ -6,12 +6,14 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 import math
 from queue import Full
+import re
 from select import select
 from threading import Condition, Thread
 from time import time_ns
 
 import cv2
 
+from perception.enrollment import ENROLLMENT_ID_HEADER
 from perception.evaluate import SCENARIOS
 
 
@@ -23,14 +25,16 @@ CONTROL_KEYS = {
 }
 BOUNDARY = "frame"
 LOOPBACK = "127.0.0.1"
+ENROLLMENT_ID = re.compile(r"[0-9a-f]{32}")
 
 
 class LocalPerceptionServer(ThreadingHTTPServer):
-    def __init__(self, port, *, preview, commands=None, sources=None):
+    def __init__(self, port, *, preview, commands=None, sources=None, enrollment=None):
         super().__init__((LOOPBACK, port), _Handler)
         self.preview = preview
         self.commands = commands
         self.sources = sources
+        self.enrollment = enrollment
         self.authority = f"{LOOPBACK}:{self.server_port}"
         self._condition = Condition()
         self._viewers = 0
@@ -133,22 +137,40 @@ class _Handler(BaseHTTPRequestHandler):
             self.server.stream(self)
         elif path == "/control/sources" and self.server.sources is not None:
             self.json_reply(HTTPStatus.OK, self.server.sources.listing())
+        elif path.startswith("/control/enroll/"):
+            self.enrollment_result(path)
         else:
             self.reply(HTTPStatus.NOT_FOUND)
 
-    def do_POST(self):
+    def control_allowed(self):
         origin = self.headers.get("Origin")
-        if (
-            self.headers.get("Host") != self.server.authority
-            or origin not in (None, f"http://{self.server.authority}")
-            or self.headers.get("Sec-Fetch-Site") not in (None, "same-origin")
-        ):
+        return (
+            self.headers.get("Host") == self.server.authority
+            and origin in (None, f"http://{self.server.authority}")
+            and self.headers.get("Sec-Fetch-Site") in (None, "same-origin")
+        )
+
+    def do_POST(self):
+        if not self.control_allowed():
             self.reply(HTTPStatus.FORBIDDEN)
             return
         path = self.path.partition("?")[0]
         if path == "/control/source" and self.server.sources is not None:
             self.switch_source()
             return
+        if self.server.enrollment is not None:
+            if path == "/control/enroll":
+                enrollment_id = self.headers.get(ENROLLMENT_ID_HEADER)
+                if enrollment_id is not None and not ENROLLMENT_ID.fullmatch(enrollment_id):
+                    self.reply(HTTPStatus.BAD_REQUEST)
+                    return
+                accepted, active_id = self.server.enrollment.request(enrollment_id)
+                status = HTTPStatus.ACCEPTED if accepted else HTTPStatus.SERVICE_UNAVAILABLE
+                self.reply(status, headers={ENROLLMENT_ID_HEADER: active_id})
+                return
+            if path == "/control/reset":
+                self.clear_enrollment(HTTPStatus.ACCEPTED)
+                return
         key = CONTROL_KEYS.get(path)
         if key is None or self.server.commands is None:
             self.reply(HTTPStatus.NOT_FOUND)
@@ -159,6 +181,36 @@ class _Handler(BaseHTTPRequestHandler):
             self.reply(HTTPStatus.SERVICE_UNAVAILABLE)
         else:
             self.reply(HTTPStatus.ACCEPTED)
+
+    def do_DELETE(self):
+        path = self.path.partition("?")[0]
+        if not self.control_allowed():
+            self.reply(HTTPStatus.FORBIDDEN)
+        elif path == "/control/enroll" and self.server.enrollment is not None:
+            self.clear_enrollment(HTTPStatus.NO_CONTENT)
+        elif path.startswith("/control/enroll/"):
+            self.enrollment_result(path, cancel=True)
+        else:
+            self.reply(HTTPStatus.NOT_FOUND)
+
+    def enrollment_result(self, path, *, cancel=False):
+        enrollment_id = path.removeprefix("/control/enroll/")
+        if not self.control_allowed():
+            self.reply(HTTPStatus.FORBIDDEN)
+        elif self.server.enrollment is None or not ENROLLMENT_ID.fullmatch(enrollment_id):
+            self.reply(HTTPStatus.NOT_FOUND)
+        elif (result := self.server.enrollment.result(enrollment_id, cancel=cancel)) is None:
+            self.reply(HTTPStatus.ACCEPTED)
+        else:
+            self.json_reply(HTTPStatus.OK, result)
+
+    def clear_enrollment(self, success):
+        try:
+            self.server.enrollment.clear()
+        except OSError:
+            self.reply(HTTPStatus.INTERNAL_SERVER_ERROR)
+        else:
+            self.reply(success)
 
     def switch_source(self):
         controls = self.server.sources
@@ -194,7 +246,9 @@ class _Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
-    def reply(self, status):
+    def reply(self, status, *, headers=None):
         self.send_response(status)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
         self.send_header("Content-Length", "0")
         self.end_headers()

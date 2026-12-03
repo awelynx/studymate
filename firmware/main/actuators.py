@@ -32,7 +32,10 @@ TONE_FRAMES = RATE * 3 // 10
 SOUND_TOTAL = len(CHIME_FREQUENCIES) * TONE_FRAMES * 4
 RECENT_IDS = 32
 ACTUATORS = {"display": "oled", "gesture": "servo", "sound": "speaker", "audio": "speaker"}
+EXPRESSIONS = ("blink", "happy", "tired", "listening", "focus", "buddy")
+SERVO_TAP_GUARD_MS = 1000
 DRIVER_ERRORS = (OSError, RuntimeError, ValueError, MemoryError)
+DISPLAY_ERRORS = DRIVER_ERRORS + (ImportError, AttributeError)
 
 
 def chime_wave():
@@ -78,15 +81,23 @@ def validate_params(kind, params):
     if not isinstance(params, dict):
         raise ValueError("invalid_params")
     if kind == "display":
-        if set(params) - {"lines", "hold_s"}:
+        if set(params) - {"lines", "expression", "hold_s"}:
             raise ValueError("invalid_params")
-        lines = params.get("lines")
+        expression = params.get("expression")
+        if "expression" in params and expression not in EXPRESSIONS:
+            raise ValueError("invalid_expression")
+        if expression == "listening" and "hold_s" not in params and "lines" not in params:
+            return params
+        lines = params.get("lines", [] if expression else None)
         if not isinstance(lines, list) or len(lines) > 2 or not all(
             isinstance(line, str) and len(line) <= 16 and all(32 <= ord(char) <= 126 for char in line)
             for line in lines
         ):
             raise ValueError("invalid_lines")
-        field, default, low, high = "hold_s", 20, 1, 60
+        if expression == "listening" and params.get("hold_s") == 0 and "lines" not in params:
+            if type(params["hold_s"]) in (int, float):
+                return params
+        field, default, low, high = ("hold_s", 20, 1, 60) if "lines" in params else ("hold_s", 3, 1, 10)
     elif kind == "gesture":
         if set(params) - {"name", "hold_s"} or params.get("name") != "raise_hand":
             raise ValueError("invalid_gesture")
@@ -104,7 +115,7 @@ def validate_params(kind, params):
 
 
 class Actions:
-    def __init__(self, device, oled, pin, pwm, i2s):
+    def __init__(self, device, oled, pin, pwm, i2s, *, before_motion=None):
         self.device, self.oled, self.pin, self.pwm, self.i2s = device, oled, pin, pwm, i2s
         self.ready = {"oled": oled is not None, "servo": False, "speaker": False}
         self.init_errors = {"oled": None if oled is not None else "oled_missing", "servo": None, "speaker": None}
@@ -112,7 +123,11 @@ class Actions:
         self.active = None
         self.last_action = None
         self.display_until = None
+        self.eyes = None
+        self.listening = self.listening_shown = False
         self.servo = self.audio = None
+        self.servo_tap_guard_until = None
+        self.before_motion = before_motion
         for name, construct in (("servo", self.open_servo), ("speaker", self.open_audio)):
             try:
                 driver = construct()
@@ -174,7 +189,7 @@ class Actions:
             self.last[name] = receipt
         return receipt
 
-    def validate_start(self, action_id, kind, expires_ms, received):
+    def validate_start(self, action_id, kind, expires_ms, received, *, allow_busy=False):
         previous = self.lookup(action_id)
         if previous is not None:
             return previous
@@ -182,12 +197,16 @@ class Actions:
             return self.finish(action_id, kind, "error", "invalid_expires_ms")
         if expires_ms <= time.ticks_diff(time.ticks_ms(), received):
             return self.finish(action_id, kind, "expired", "expired")
-        if self.active is not None:
+        if self.active is not None and not allow_busy:
             return self.finish(action_id, kind, "busy", "busy")
         return None
 
     def submit(self, action_id, kind, params, expires_ms, received):
-        previous = self.validate_start(action_id, kind, expires_ms, received)
+        listening = (
+            kind == "display" and isinstance(params, dict) and params.get("expression") == "listening"
+            and "lines" not in params and params.get("hold_s") in (None, 0)
+        )
+        previous = self.validate_start(action_id, kind, expires_ms, received, allow_busy=listening)
         if previous is not None:
             return previous
         try:
@@ -200,12 +219,30 @@ class Actions:
         now = time.ticks_ms()
         try:
             if kind == "display":
-                self.oled.fill(0)
-                for row, line in enumerate(params["lines"]):
-                    self.oled.text(line, 0, row * 8)
-                self.oled.show()
+                expression = params.get("expression")
+                if listening:
+                    self.listening = params.get("hold_s") != 0
+                    self.update_listening()
+                    return self.finish(action_id, kind, "done")
+                self.listening_shown = False
+                if expression in ("blink", "happy", "tired") and "lines" not in params:
+                    if self.eyes is None:
+                        try:
+                            from oled_eyes import Eyes
+                            self.eyes = Eyes(self.oled)
+                        except ImportError:
+                            return self.finish(action_id, kind, "error", "expression_unavailable")
+                        except (AttributeError, ValueError):
+                            return self.finish(action_id, kind, "error", "oled_write_failed")
+                    self.eyes.start(expression, now)
+                    self.display_until = time.ticks_add(now, int(params["hold_s"] * 1000))
+                    self.active = {"id": action_id, "kind": kind, "phase": "expression"}
+                    return self.receipt(action_id, kind, "accepted")
+                self.draw_display(expression, params.get("lines", ()))
                 self.display_until = time.ticks_add(now, int(params["hold_s"] * 1000))
                 return self.finish(action_id, kind, "done")
+            if self.before_motion is not None:
+                self.before_motion()
             if kind == "gesture":
                 self.servo = self.open_servo()
                 self.set_servo(REST_NS)
@@ -216,8 +253,9 @@ class Actions:
             else:
                 self.audio = self.open_audio()
                 self.active = self.audio_action(action_id, kind, volume=params["volume"])
-        except DRIVER_ERRORS:
-            self.close_drivers()
+        except DISPLAY_ERRORS:
+            if kind != "display":
+                self.close_drivers()
             return self.finish(action_id, kind, "error", name + "_write_failed")
         return self.receipt(action_id, kind, "accepted")
 
@@ -226,6 +264,34 @@ class Actions:
             "id": action_id, "kind": kind, "phase": "play", "written": 0, "amplitude": int(32767 * volume),
             "buffer": bytearray(CHUNK_BYTES), "tail": I2S_TAIL_BYTES,
         }
+
+    def tap_suppressed(self):
+        if self.servo is not None or self.audio is not None:
+            return True
+        if self.servo_tap_guard_until is not None:
+            if time.ticks_diff(time.ticks_ms(), self.servo_tap_guard_until) < 0:
+                return True
+            self.servo_tap_guard_until = None
+        return False
+
+    def draw_display(self, expression, lines):
+        self.oled.fill(0)
+        top = 0
+        if expression is not None:
+            from oled_eyes import draw_icon
+
+            draw_icon(self.oled, expression, 2 if lines else 10)
+            top = 16
+        for row, line in enumerate(lines):
+            self.oled.text(line, 0, top + row * 8)
+        self.oled.show()
+
+    def update_listening(self):
+        if self.display_until is None and self.listening and not self.listening_shown:
+            self.draw_display("listening", ())
+            self.listening_shown = True
+        elif not self.listening:
+            self.listening_shown = False
 
     def start_audio(self, action_id, length, expires_ms, received):
         previous = self.validate_start(action_id, "audio", expires_ms, received)
@@ -236,6 +302,8 @@ class Actions:
         if not self.ready["speaker"]:
             return self.finish(action_id, "audio", "error", self.init_errors["speaker"])
         try:
+            if self.before_motion is not None:
+                self.before_motion()
             self.audio = self.open_audio()
             self.active = self.audio_action(action_id, "audio")
         except DRIVER_ERRORS:
@@ -255,6 +323,8 @@ class Actions:
                     driver.deinit()
                 except DRIVER_ERRORS:
                     ok = False
+        if self.servo is not None:
+            self.servo_tap_guard_until = time.ticks_add(time.ticks_ms(), SERVO_TAP_GUARD_MS)
         self.servo = self.audio = None
         return ok
 
@@ -302,13 +372,27 @@ class Actions:
         now = time.ticks_ms()
         if self.display_until is not None and time.ticks_diff(now, self.display_until) >= 0:
             self.display_until = None
+        try:
+            self.update_listening()
+        except DISPLAY_ERRORS:
+            self.listening = self.listening_shown = False
+            self.device.last_error = "oled_write_failed"
         active = self.active
         if active is None:
             return
         phase = active["phase"]
         kind = active["kind"]
         try:
-            if kind == "gesture":
+            if kind == "display":
+                if self.display_until is None:
+                    self.complete()
+                else:
+                    try:
+                        self.eyes.step(now)
+                    except (AttributeError, ValueError):
+                        self.display_until = None
+                        self.complete("oled_write_failed")
+            elif kind == "gesture":
                 if time.ticks_diff(now, active["due"]) < 0:
                     return
                 if phase == "raise":
@@ -334,4 +418,6 @@ class Actions:
             elif phase == "drain" and time.ticks_diff(now, active["due"]) >= 0:
                 self.complete()
         except DRIVER_ERRORS:
+            if kind == "display":
+                self.display_until = None
             self.complete(ACTUATORS[kind] + "_write_failed")

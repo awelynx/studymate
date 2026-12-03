@@ -1,0 +1,82 @@
+{
+  "start_session": [
+    "{duration_cap} on {topic}. Starting now. I'll keep quiet.",
+    "Starting {duration} on {topic} now. I'll let you focus.",
+    "Your {duration} on {topic} start now. I'll be quiet."
+  ],
+  "start_without_topic": [
+    "{duration_cap}. Starting now. I'll keep quiet.",
+    "Starting your {duration} now. I'll let you focus.",
+    "Your timer is set for {duration}. Time to focus."
+  ],
+  "need_duration": [
+    "How long would you like to study?",
+    "How much time should I set aside?",
+    "How many minutes would you like for this session?"
+  ],
+  "confirm_duration": [
+    "Did you mean {duration}?",
+    "Please confirm {duration} for this session.",
+    "Should I set the timer for {duration}?"
+  ],
+  "stop_session": [
+    "Nice work. {total_cap} of focus{extras}. I've saved today's notes.",
+    "Well done. You focused for {total}{extras}. Your study notes are saved.",
+    "Session finished. You put in {total} of focus{extras}. Today's notes are saved."
+  ],
+  "today_stats": [
+    "{total_cap} in {sessions}. Your longest stretch was {longest}.",
+    "You studied for {total} across {sessions}. Your best stretch was {longest}.",
+    "Today's total is {total} in {sessions}, with a longest stretch of {longest}."
+  ],
+  "yesterday_summary": [
+    "{topics_cap}, about {total}.{window_note}",
+    "Yesterday you spent {total} on {topics}.{window_note}",
+    "You worked on {topics} yesterday for {total}.{window_note}"
+  ],
+  "yesterday_empty": [
+    "I don't have anything from yesterday.",
+    "There aren't any study records for yesterday.",
+    "I don't have a study session saved for yesterday."
+  ],
+  "pause": [
+    "Your study session is paused.",
+    "I've paused the timer. I'll keep your place.",
+    "Focus time is on hold."
+  ],
+  "resume": [
+    "Your study session has resumed.",
+    "You're back on the study timer.",
+    "Your focus timer is running again."
+  ],
+  "accept": [
+    "Thanks. I'll let you know when the air is fresh.",
+    "Thanks for opening up. I'll tell you when the air clears.",
+    "Got it. I'll let you know when the air is better."
+  ],
+  "accept_other": [
+    "Okay, I've recorded your response.",
+    "Got it. I've saved your response.",
+    "Thanks. I've recorded your agreement."
+  ],
+  "decline": [
+    "Okay. I'll check back later.",
+    "All right. I'll leave it for now.",
+    "Got it. We'll revisit it later."
+  ],
+  "no_reminder": [
+    "There's no reminder waiting for a response.",
+    "I don't have a pending reminder right now.",
+    "There isn't a current reminder I can answer."
+  ],
+  "mode_focus": [
+    "Focus mode is on. I'll keep quiet.",
+    "You're in focus mode now.",
+    "Focus mode is active. I'll use the screen for reminders."
+  ],
+  "mode_buddy": [
+    "Buddy mode is on. I'm here if you need me.",
+    "You're in buddy mode now.",
+    "Buddy mode is active. I can speak up with reminders."
+  ]
+}

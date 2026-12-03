@@ -1,4 +1,6 @@
+import type { StreamEvent } from "../api/types";
 import { own } from "./lookup";
+import { mergeAudits, outputAuditOf, type OutputAudit } from "./outputs";
 /**
  * Board actions: OLED display, servo, speaker. GET /dashboard/actions, the action_result stream event, the `actions`
  * array on decision records and POST /dashboard/actions/test.
@@ -44,19 +46,38 @@ export interface WireAction {
   request_id?: string | null;
 }
 
+/**
+ * A group whose every channel was left out (focus mode, voice off, board offline before anything was sent, an empty
+ * plan): nothing reached the board, so it has no action rows. The service stores one group-level entry for it, listed
+ * among the actions of GET /dashboard/actions and published as the `action_group` stream event.
+ */
+export interface WireSuppressedGroup {
+  group_id: string;
+  status: "suppressed";
+  /** When the entry was published, Unix ms (the event's ts_ms). */
+  published_ms: number;
+  /** The distinct suppression reasons in plan order, joined with 「, 」; `no_planned_outputs` for an empty plan. */
+  reason: string;
+  decision_id?: string | null;
+  request_id?: string | null;
+}
+
 /** GET /dashboard/actions → {as_of_seq, actions, next_cursor}. Query: limit, cursor, decision_id. */
 export interface WireActionPage {
   as_of_seq?: number | null;
-  actions: WireAction[];
+  /** Action rows and group-level entries (status suppressed), newest first. */
+  actions: (WireAction | WireSuppressedGroup)[];
   /** Opaque cursor for older actions; null when there are none. */
   next_cursor?: string | null;
 }
 
-/** POST /dashboard/actions/test → {group_id, actions, min_interval_ms}. */
+/** POST /dashboard/actions/test → {group_id, actions, min_interval_ms, replayed}. */
 export interface WireTriggerResult {
   group_id: string;
   actions: WireAction[];
   min_interval_ms?: number | null;
+  /** True when the service recognised the request_id and returned the first attempt's answer. */
+  replayed?: boolean;
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -98,6 +119,8 @@ export const ACTION_ERROR_TEXT: Record<string, string> = {
   voice_synthesis_failed: "语音合成失败",
   short_i2s_write: "音频没有完整写入扬声器",
   oled_missing: "主板上没有检测到屏幕",
+  expression_unavailable: "主板缺少 RoboEyes 绘图库",
+  invalid_expression: "主板不支持这个屏幕表情",
   servo_init_failed: "舵机初始化失败",
   speaker_init_failed: "扬声器初始化失败",
   oled_write_failed: "写屏幕失败",
@@ -151,6 +174,8 @@ export interface ActionRecord {
   timeoutMs: number | null;
   /** The panel click that produced it (request_id); null when the service does not record one. */
   requestId: string | null;
+  /** Its group's planned / delivered / suppressed outputs as of this copy; null on older records. */
+  audit: OutputAudit | null;
   raw: unknown;
 }
 
@@ -182,6 +207,7 @@ export function adaptAction(raw: unknown, seq: number | null = null): ActionReco
     detail: str(body.detail),
     timeoutMs: num(body.timeout_ms),
     requestId: str(body.request_id),
+    audit: outputAuditOf(body),
     raw,
   };
 }
@@ -189,17 +215,51 @@ export function adaptAction(raw: unknown, seq: number | null = null): ActionReco
 const list = (value: unknown): ActionRecord[] =>
   (Array.isArray(value) ? value : []).map((item) => adaptAction(item)).filter((a): a is ActionRecord => !!a);
 
-export interface ActionPage { asOfSeq: number; actions: ActionRecord[]; nextCursor: string | null }
+/** A group-level entry (status suppressed): one per group that sent nothing. */
+export interface GroupRecord {
+  /** `group:<group_id>`; never collides with an action_id in the log's frozen-id set. */
+  id: string;
+  groupId: string;
+  /** Event seq this copy is current at (the action_group event, or the page's as_of_seq). */
+  seq: number;
+  /** published_ms: where the entry sits in the log. */
+  tsMs: number;
+  status: "suppressed";
+  /** Raw reason codes, split from the service's 「, 」-joined string. */
+  reasons: string[];
+  decisionId: string | null;
+  requestId: string | null;
+  audit: OutputAudit | null;
+  raw: unknown;
+}
 
-/** GET /dashboard/actions. A bare array (no paging) is accepted too. */
-export function adaptActionPage(raw: unknown): ActionPage {
-  if (Array.isArray(raw)) return { asOfSeq: 0, actions: list(raw), nextCursor: null };
+export const groupRecordId = (groupId: string) => `group:${groupId}`;
+
+export function adaptGroupRecord(raw: unknown, seq: number): GroupRecord | null {
   const body = obj(raw);
+  const groupId = str(body.group_id);
+  const tsMs = num(body.published_ms);
+  if (body.status !== "suppressed" || !groupId || tsMs === null || str(body.action_id)) return null;
+  const reasons = (str(body.reason) ?? "").split(",").map((part) => part.trim()).filter(Boolean);
+  return {
+    id: groupRecordId(groupId), groupId, seq, tsMs, status: "suppressed", reasons,
+    decisionId: str(body.decision_id), requestId: str(body.request_id), audit: outputAuditOf(body), raw,
+  };
+}
+
+export interface ActionPage { asOfSeq: number; actions: ActionRecord[]; groups: GroupRecord[]; nextCursor: string | null }
+
+/** GET /dashboard/actions: action rows and group-level entries. A bare array (no paging) is accepted too. */
+export function adaptActionPage(raw: unknown): ActionPage {
+  const body = Array.isArray(raw) ? { actions: raw } : obj(raw);
   const asOfSeq = num(body.as_of_seq) ?? 0;
+  const items = Array.isArray(body.actions) ? body.actions : [];
+  const groups = items.map((item) => adaptGroupRecord(item, asOfSeq)).filter((g): g is GroupRecord => !!g);
   return {
     asOfSeq,
-    actions: list(body.actions).map((action) => ({ ...action, seq: asOfSeq })),
-    nextCursor: str(body.next_cursor),
+    actions: list(items).map((action) => ({ ...action, seq: asOfSeq })),
+    groups,
+    nextCursor: Array.isArray(raw) ? null : str(body.next_cursor),
   };
 }
 
@@ -214,11 +274,33 @@ export function decisionActionsOf(decision: Record<string, unknown>): ActionReco
   return Array.isArray(decision.actions) ? list(decision.actions) : null;
 }
 
-// ---------------------------------------------------------------------------------------------------------------
-// State: one entry per action_id; the higher seq wins
+export interface ActionUpdates { actions: ActionRecord[]; groups: GroupRecord[] }
 
-export interface ActionState { entries: Record<string, ActionRecord> }
-export const emptyActionState = (): ActionState => ({ entries: {} });
+/**
+ * What the action log takes from the stream: `action_result` rows and `action_group` entries. Decision events are
+ * not read here: the log shows its own records only (every group has one: action rows, or the group-level entry when
+ * nothing was sent); the decision detail reads the decision's audit.
+ */
+export function actionUpdatesFrom(events: StreamEvent[]): ActionUpdates {
+  const actions: ActionRecord[] = [];
+  const groups: GroupRecord[] = [];
+  for (const event of events) {
+    if (event.kind === "action_result") {
+      const action = adaptActionEvent(event.seq, event.data);
+      if (action) actions.push(action);
+    } else if (event.kind === "action_group") {
+      const group = adaptGroupRecord(event.data, event.seq);
+      if (group) groups.push(group);
+    }
+  }
+  return { actions, groups };
+}
+
+// ---------------------------------------------------------------------------------------------------------------
+// State: one entry per action_id and one per suppressed group; the higher seq wins
+
+export interface ActionState { entries: Record<string, ActionRecord>; groups: Record<string, GroupRecord> }
+export const emptyActionState = (): ActionState => ({ entries: {}, groups: {} });
 
 function newer(current: ActionRecord | undefined, next: ActionRecord): boolean {
   if (!current) return true;
@@ -230,8 +312,11 @@ function newer(current: ActionRecord | undefined, next: ActionRecord): boolean {
   return next.seq >= current.seq;
 }
 
-/** Inserts new actions and replaces known ones (by action_id) with a newer version. Returns the same state if nothing changed. */
-export function applyActions(state: ActionState, incoming: ActionRecord[]): ActionState {
+/**
+ * Inserts new actions and group entries and replaces known ones (by action_id / group_id) with a newer version.
+ * Returns the same state if nothing changed.
+ */
+export function applyActions(state: ActionState, incoming: ActionRecord[], incomingGroups: GroupRecord[] = []): ActionState {
   let entries: Record<string, ActionRecord> | null = null;
   for (const action of incoming) {
     const current = (entries ?? state.entries)[action.id];
@@ -239,7 +324,20 @@ export function applyActions(state: ActionState, incoming: ActionRecord[]): Acti
     entries ??= { ...state.entries };
     entries[action.id] = action;
   }
-  return entries ? { entries } : state;
+  let groups: Record<string, GroupRecord> | null = null;
+  for (const group of incomingGroups) {
+    const current = (groups ?? state.groups)[group.groupId];
+    if (current && current.seq > group.seq) continue;
+    if (current && current.seq === group.seq && current.raw === group.raw) continue;
+    groups ??= { ...state.groups };
+    groups[group.groupId] = group;
+  }
+  return entries || groups ? { entries: entries ?? state.entries, groups: groups ?? state.groups } : state;
+}
+
+/** Group entries, newest first. */
+export function groupRecordsOf(state: ActionState): GroupRecord[] {
+  return Object.values(state.groups).sort((a, b) => b.tsMs - a.tsMs || b.id.localeCompare(a.id));
 }
 
 /** Newest first; same millisecond by id so the order is stable. */
@@ -283,12 +381,16 @@ export function formatMs(ms: number | null): string {
 export interface ActionGroup {
   key: string;
   groupId: string | null;
-  /** Oldest first, then by target (屏幕, 舵机, 扬声器). */
+  /** Oldest first, then by target (屏幕, 舵机, 扬声器). Empty for a group that sent nothing. */
   items: ActionRecord[];
+  /** The group-level entry when every channel was left out; null otherwise. */
+  suppressed: GroupRecord | null;
   /** Newest action time in the group; groups are ordered by it. */
   tsMs: number;
   trigger: string | null;
   decisionId: string | null;
+  /** The group's outputs, merged over its actions (a stream copy may predate later channels). */
+  audit: OutputAudit | null;
 }
 
 const targetRank = (target: string) => {
@@ -296,7 +398,7 @@ const targetRank = (target: string) => {
   return index === -1 ? ACTION_TARGETS.length : index;
 };
 
-export function groupActions(actions: ActionRecord[]): ActionGroup[] {
+export function groupActions(actions: ActionRecord[], records: GroupRecord[] = []): ActionGroup[] {
   const groups = new Map<string, ActionGroup>();
   for (const action of actions) {
     const key = action.groupId ? `g:${action.groupId}` : `a:${action.id}`;
@@ -308,12 +410,27 @@ export function groupActions(actions: ActionRecord[]): ActionGroup[] {
       group.decisionId ??= action.decisionId;
     } else {
       groups.set(key, {
-        key, groupId: action.groupId, items: [action], tsMs: action.tsMs, trigger: action.trigger, decisionId: action.decisionId,
+        key, groupId: action.groupId, items: [action], suppressed: null, tsMs: action.tsMs, trigger: action.trigger,
+        decisionId: action.decisionId, audit: null,
+      });
+    }
+  }
+  for (const record of records) {
+    const key = `g:${record.groupId}`;
+    const group = groups.get(key);
+    if (group) {
+      group.suppressed = record;
+      group.decisionId ??= record.decisionId;
+    } else {
+      groups.set(key, {
+        key, groupId: record.groupId, items: [], suppressed: record, tsMs: record.tsMs,
+        trigger: record.decisionId ? "decision" : record.requestId ? "manual" : null, decisionId: record.decisionId, audit: null,
       });
     }
   }
   const result = [...groups.values()];
   for (const group of result) {
+    group.audit = mergeAudits([...group.items.map((item) => item.audit), group.suppressed?.audit ?? null]);
     group.items.sort((a, b) => a.tsMs - b.tsMs || targetRank(a.target) - targetRank(b.target) || a.id.localeCompare(b.id));
   }
   return result.sort((a, b) => b.tsMs - a.tsMs || b.key.localeCompare(a.key));
@@ -334,13 +451,14 @@ export function filterActions(actions: ActionRecord[], filter: ActionFilter, now
  */
 export interface ActionCutoff { ts: number; ids: Set<string> }
 
-export function freezeActions(shown: ActionRecord[]): ActionCutoff {
+/** Works for action rows and group entries alike (both have a unique id and a time). */
+export function freezeActions(shown: { id: string; tsMs: number }[]): ActionCutoff {
   return { ts: shown.length ? Math.max(...shown.map((a) => a.tsMs)) : -Infinity, ids: new Set(shown.map((a) => a.id)) };
 }
 
-export function holdNewerActions(actions: ActionRecord[], cutoff: ActionCutoff | null): { shown: ActionRecord[]; held: number } {
+export function holdNewerActions<T extends { id: string; tsMs: number }>(actions: T[], cutoff: ActionCutoff | null): { shown: T[]; held: number } {
   if (!cutoff) return { shown: actions, held: 0 };
-  const shown: ActionRecord[] = [];
+  const shown: T[] = [];
   let held = 0;
   for (const action of actions) {
     if (cutoff.ids.has(action.id) || action.tsMs < cutoff.ts) shown.push(action);
@@ -362,9 +480,26 @@ export function actionsForDecision(decision: Record<string, unknown>): ActionRec
   return [...embedded].sort((a, b) => a.tsMs - b.tsMs || targetRank(a.target) - targetRank(b.target) || a.id.localeCompare(b.id));
 }
 
-/** The screen's two lines on one line, for table cells. */
+/** Expression names the service records as `expression:<name>` in a display action's detail. */
+export const EXPRESSION_LABELS: Record<string, string> = {
+  blink: "眨眼", happy: "开心", tired: "困倦", listening: "在听", focus: "专注", buddy: "陪伴",
+};
+
+/**
+ * The detail as shown: `expression:blink` reads 「表情：眨眼」. An expression name the page does not know, and any other
+ * detail, is shown as recorded.
+ */
+export function detailText(detail: string | null): string | null {
+  if (detail === null) return null;
+  const match = /^expression:(.+)$/.exec(detail.trim());
+  const label = match ? own(EXPRESSION_LABELS, match[1]) : undefined;
+  return label ? `表情：${label}` : detail;
+}
+
+/** The screen's two lines on one line, for table cells; expressions in Chinese. */
 export function detailLine(detail: string | null): string | null {
-  return detail === null ? null : detail.split("\n").map((line) => line.trim()).filter(Boolean).join(" / ");
+  const text = detailText(detail);
+  return text === null ? null : text.split("\n").map((line) => line.trim()).filter(Boolean).join(" / ");
 }
 
 export interface ActionSummary {
@@ -451,20 +586,36 @@ export const TRIGGER_ERROR_TEXT: Record<string, string> = {
   busy: "主板正在执行上一个动作，稍后再试",
   not_initialized: "有要触发的输出在主板上没有初始化成功，服务没有下发动作",
   rate_limited: "触发太频繁，服务要求稍等",
+  invalid_parameters: "参数不合格，服务没有下发",
   timeout: "主板没有在时限内完成动作",
 };
 
 /** Codes the service returns before sending anything to the board: no action of this request was recorded. */
-export const PRE_DISPATCH_CODES = new Set(["board_unconfigured", "board_offline", "busy", "not_initialized", "rate_limited"]);
+export const PRE_DISPATCH_CODES = new Set(["board_unconfigured", "board_offline", "busy", "not_initialized", "rate_limited", "invalid_parameters"]);
 
-export interface TriggerResult { groupId: string | null; actions: ActionRecord[]; minIntervalMs: number | null }
+/**
+ * `replayed`: the service's own flag (contract 「动作与回执」). Only `true` counts; a missing field (an older service)
+ * reads as a fresh run. The panel no longer guesses it from group ids, action ids or times.
+ */
+export interface TriggerResult { groupId: string | null; actions: ActionRecord[]; minIntervalMs: number | null; replayed: boolean }
 
 export function adaptTriggerResult(raw: unknown): TriggerResult {
   const body = obj(raw);
-  return { groupId: str(body.group_id), actions: list(body.actions), minIntervalMs: num(body.min_interval_ms) };
+  return { groupId: str(body.group_id), actions: list(body.actions), minIntervalMs: num(body.min_interval_ms), replayed: body.replayed === true };
 }
 
 export interface TriggerError { code: string | null; text: string; retryAfterMs: number | null; status: number | null }
+
+const PARAM_NAMES: Record<string, string> = {
+  display: "屏幕", gesture: "舵机", sound: "扬声器", lines: "文字", hold_s: "保持时长", volume: "音量", target: "目标", name: "名称",
+};
+
+/** FastAPI's loc ["body", "display", "lines", 0] as 「屏幕 文字 第 1 行」. */
+function paramPlace(loc: unknown[]): string | null {
+  const parts = loc.filter((part) => part !== "body").map((part) =>
+    typeof part === "number" ? `第 ${part + 1} 行` : own(PARAM_NAMES, String(part)) ?? String(part));
+  return parts.length ? parts.join(" ") : null;
+}
 
 /**
  * Error of POST /dashboard/actions/test. The code is read from {detail: {code, message, retry_after_ms}},
@@ -473,11 +624,20 @@ export interface TriggerError { code: string | null; text: string; retryAfterMs:
 export function triggerErrorOf(error: unknown): TriggerError {
   if (!(error instanceof ApiError)) return { code: null, text: error instanceof Error ? error.message : String(error), retryAfterMs: null, status: null };
   let body: Obj = {};
+  let parsed: unknown = null;
   try {
-    const parsed = JSON.parse(error.detail) as unknown;
+    parsed = JSON.parse(error.detail) as unknown;
     body = typeof parsed === "string" ? { code: parsed } : obj(obj(parsed).detail ?? parsed);
   } catch {
     body = { code: error.detail };
+  }
+  // 422 is request validation (FastAPI: detail is a list of {loc, msg}); nothing was sent to the board.
+  if (error.status === 422) {
+    const first = Array.isArray(parsed) ? obj(parsed[0]) : {};
+    const where = Array.isArray(first.loc) ? paramPlace(first.loc) : null;
+    const message = str(first.msg);
+    const why = [where, message].filter(Boolean).join("：");
+    return { code: "invalid_parameters", text: why ? `${TRIGGER_ERROR_TEXT.invalid_parameters}（${why}）` : TRIGGER_ERROR_TEXT.invalid_parameters, retryAfterMs: null, status: 422 };
   }
   const code = str(body.code) ?? str(body.error);
   const known = code && own(TRIGGER_ERROR_TEXT, code);
@@ -559,6 +719,24 @@ export const isRequestId = (value: unknown): value is string => typeof value ===
 /** The request body: `request_id` only when sending is on and the id is well formed. */
 export function triggerBody(target: string, requestId: string | null, send: boolean = SEND_REQUEST_ID): Record<string, string> {
   return send && isRequestId(requestId) ? { target, request_id: requestId } : { target };
+}
+
+/**
+ * The service keeps a manual request_id in memory for 60 s (contract 「动作与回执」): a repeat inside that window
+ * returns the first group's answer with `replayed: true` and moves nothing. A restart forgets it, so nothing here is
+ * a promise that the board will not move again. The panel offers 「重试」 with the same id only inside this shorter
+ * window, so a late retry never becomes a second action.
+ */
+export const REQUEST_REPLAY_MS = 50_000;
+
+/** Whether one click whose answer is unknown may be sent again with its request_id. */
+export function canRetrySame(kind: ClaimKind, executed: boolean, since: number, now: number): boolean {
+  return kind === "unknown" && !executed && now - since < REQUEST_REPLAY_MS;
+}
+
+/** The whole request of one click; a retry of that click sends exactly this again. */
+export function clickBody(target: string, requestId: string, parameters: Record<string, unknown>): Record<string, unknown> {
+  return { ...triggerBody(target, requestId), ...parameters };
 }
 
 /**

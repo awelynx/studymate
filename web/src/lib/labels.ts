@@ -10,6 +10,8 @@ export const PHASE_LABELS: Record<string, string> = {
 };
 
 export const CANDIDATE_LABELS: Record<string, string> = {
+  pause: "进入停顿",
+  model: "模型评估",
   entered_pause: "进入停顿",
   goal_reached_at_pause: "停顿时达到目标",
   goal_reached_without_pause: "达到目标但未停顿",
@@ -23,7 +25,7 @@ export const CLASS_LABELS: Record<string, string> = {
 };
 
 export const ACTION_LABELS: Record<string, string> = {
-  silent: CLASS_LABELS.silent, selfcheck: CLASS_LABELS.selfcheck, deferred: "延后",
+  silent: CLASS_LABELS.silent, selfcheck: CLASS_LABELS.selfcheck, deferred: "延后", exploration: "探索提问",
   suggest_break: "建议休息", suggest_wrapup: CLASS_LABELS.wrapup,
 };
 
@@ -49,3 +51,46 @@ export const PERCEPTION_ERRORS: Record<string, string> = {
   perception_unavailable: "感知程序不可达",
   perception_unconfigured: "未配置感知控制端口",
 };
+
+/**
+ * Rule codes a decision can carry (`rule`, `hard_rule`, and the `rule` of each side of 同一情境对照): the hard rules
+ * before inference, the rules policy's gates and the run-time limits applied after it. The code itself only goes
+ * into a tooltip.
+ */
+export const RULE_LABELS: Record<string, string> = {
+  person_stale: "个人状态信号过期或还没收到",
+  not_in_pause: "不在停顿中",
+  rejection_cooldown: "刚被拒绝，还在冷却期",
+  repeated_rejection_cooldown: "多次被拒绝，冷却期延长",
+  pause_too_short: "停顿不到 10 秒",
+  suggestion_spacing: "离上次建议太近",
+  session_limit: "本段建议次数到了上限",
+  same_pause: "这次停顿已经建议过",
+  selfcheck_limit: "本段已经提示过自查",
+  no_goal: "本段没有设学习时长",
+  score_below_threshold: "得分低于行动阈值",
+  environment_missing: "缺环境读数，暂停通风建议",
+  conversation_active: "正在连续对话，提醒延后",
+  active_exploration: "模型拿不准，改为问一句",
+  goal_engaged: "已达目标，仍在投入，等下一次停顿",
+  goal_away: "已达目标，人已离座，等下一次停顿",
+  goal_unknown: "已达目标，状态未知，等下一次停顿",
+  state_engaged: "正在投入",
+  state_away: "人已离座",
+  state_unknown: "状态未知",
+};
+
+/** A rule code in words; one the panel does not know reads 「被规则直接决定」. */
+export const ruleText = (code: string): string => own(RULE_LABELS, code) ?? "被规则直接决定";
+
+const REASON_LABELS: Record<string, string> = {
+  pause: "停顿时评估",
+  model: "模型判断",
+  "The model is unsure during a pause.": RULE_LABELS.active_exploration,
+};
+
+/** Some service versions put a code in the decision reason. */
+export function decisionReason(reason: string): { text: string; title?: string } {
+  const text = own(RULE_LABELS, reason) ?? own(REASON_LABELS, reason);
+  return text === undefined ? { text: reason } : { text, title: reason };
+}

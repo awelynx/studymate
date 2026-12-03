@@ -4,6 +4,7 @@ from dataclasses import dataclass, field
 
 from .config import Config, STATES, milliseconds
 from .events import AUTO_AWAY, ENV, FEEDBACK, MAX_TS_MS, PERCEPTION, PERSON, PROBE, SESSION, SUGGESTION, next_phase, number
+from .exploration import EXPLORATION
 
 LabelCalibrator = Callable[[str, dict[str, float]], str]
 CONFIRMED_AT_DESK = ("engaged", "pause")
@@ -25,7 +26,7 @@ class Session:
     pending_suggestion: bool = False
     pause_seen: bool = False
     pause_suggested: bool = False
-    last_pause_conclusion: tuple[str, str | None, str | None, str] | None = None
+    last_pause_conclusion: tuple[str, str | None, str | None, str, str | None, str | None] | None = None
     deferred_states: set[str] = field(default_factory=set)
     next_model_check_ms: int | None = None
     live_selfcheck: bool = False
@@ -36,6 +37,7 @@ class Session:
     last_shadow_ms: int | None = None
     rejected: int = 0
     last_rejected_ms: int | None = None
+    exploration_count: int = 0
 
     def duration(self, at_ms: int) -> int:
         elapsed = 0 if self.active_since is None else at_ms - self.active_since
@@ -88,6 +90,7 @@ class Memory:
                     session.pause_suggested = True
                 if event["mode"] == "live":
                     session.emitted += 1
+                    session.exploration_count += event.get("action") == EXPLORATION
                     session.last_live_ms = at_ms
                     session.live_selfcheck |= event.get("action") == "selfcheck"
                 else:

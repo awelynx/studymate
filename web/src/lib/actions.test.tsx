@@ -295,7 +295,7 @@ describe("trigger errors", () => {
 describe("decision link", () => {
   it("round-trips the decision id on the home page only", () => {
     expect(decisionRequest(hrefForDecision("d/1 x"))).toBe("d/1 x");
-    expect(parseHash(hrefForDecision("d1")).page).toBe("home");
+    expect(parseHash(hrefForDecision("d1")).focus).toBeNull();
     expect(decisionRequest("#/devices?decision=d1")).toBeNull();
     expect(decisionRequest("#/")).toBeNull();
     expect(typeof clearDecisionRequest).toBe("function");

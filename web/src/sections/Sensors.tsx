@@ -1,3 +1,4 @@
+import { Accelerometer } from "./Accelerometer";
 import { useEffect } from "react";
 import { useNow, useStore } from "../store";
 import { Badge, Empty, ErrorLine, Loading, Panel, Segmented, SimBadge, Time } from "../components/ui";
@@ -43,7 +44,7 @@ export function EnvironmentSourceLine({ source }: { source: EnvironmentSource })
   return (
     <div className="env-source small" role="status">
       <span className="muted">环境读数来源</span>{" "}
-      <a href={hrefFor("devices", `signal:${source.deviceId}/co2_ppm`)} className="env-source-name">
+      <a href={hrefFor(`signal:${source.deviceId}/co2_ppm`)} className="env-source-name">
         {source.device.name}
       </a>{" "}
       {simulated ? <SimBadge title="环境读数来自本机模拟，附在「本机」设备下" /> : <Badge title="来自真实设备">实测</Badge>}
@@ -106,7 +107,7 @@ export function EnvironmentChart() {
 }
 
 export function Sensors() {
-  const { snapshot, health } = useStore();
+  const { snapshot, health, interaction } = useStore();
   const now = useNow(1000);
   const source = useEnvironmentSource();
   const snap = snapshot.value;
@@ -147,7 +148,7 @@ export function Sensors() {
               </div>
               {tile.value === null && (
                 <div className={`small tile-missing-text ${deviceDown ? "text-bad" : "muted"}`}>
-                  {deviceDown ? <a href={hrefFor("devices", `device:${source.deviceId}`)}>{missingText}</a> : missingText}
+                  {deviceDown ? <a href={hrefFor(`device:${source.deviceId}`)}>{missingText}</a> : missingText}
                 </div>
               )}
             </div>
@@ -165,13 +166,15 @@ export function Sensors() {
           </div>
         </div>
       )}
+      {/* Environment first (tiles, then their chart or its empty line), then the accelerometer below a thin rule. */}
       <EnvironmentChart />
-      <SourceTable />
+      <Accelerometer mainStatus={source.main?.status ?? null} now={now} taps={interaction.taps} />
     </Panel>
   );
 }
 
-function SourceTable() {
+/** Per-source view from GET /health; folded under the signal table. */
+export function SourceTable() {
   const { health } = useStore();
   const now = useNow(1000);
   const h = health.value;

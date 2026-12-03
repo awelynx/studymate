@@ -1,8 +1,10 @@
 import asyncio
 from contextlib import contextmanager
 import json
+from uuid import uuid4
 
-from .action_types import ACTION_TIMEOUT_MS
+from .action_types import ACTION_TIMEOUT_MS, OUTPUT_FIELDS
+from .adapter_store import SCHEMA as ADAPTER_SCHEMA
 from .events import PERCEPTION, SESSION, next_phase
 from .service_types import EventOrder, InputEventPage, InputEventRecord, StreamEvent
 from .storage import Store, encode
@@ -19,11 +21,34 @@ CREATE TABLE IF NOT EXISTS service_events (
 CREATE INDEX IF NOT EXISTS service_events_turn ON service_events(turn_id,seq);
 CREATE INDEX IF NOT EXISTS service_voice_wake_day ON service_events(json_extract(payload,'$.day')) WHERE kind='voice_wake';
 CREATE INDEX IF NOT EXISTS service_events_session ON service_events(session_id);
+CREATE INDEX IF NOT EXISTS service_events_interaction_mode ON service_events(seq)
+    WHERE kind='interaction_mode_changed';
+CREATE TABLE IF NOT EXISTS interaction_settings (
+    id INTEGER PRIMARY KEY CHECK(id=1),
+    interaction_mode TEXT NOT NULL CHECK(interaction_mode IN ('focus','buddy')),
+    tap_boot_id TEXT,
+    tap_seq INTEGER NOT NULL DEFAULT 0
+);
+INSERT OR IGNORE INTO interaction_settings(id,interaction_mode) VALUES(1,'focus');
 CREATE UNIQUE INDEX IF NOT EXISTS service_voice_window_phase ON service_events(
     json_extract(payload,'$.window_id'),json_extract(payload,'$.phase')
 ) WHERE kind='voice_window';
 CREATE INDEX IF NOT EXISTS service_events_device ON service_events(json_extract(payload,'$.device.device_id'),seq)
     WHERE kind='device_status';
+CREATE TABLE IF NOT EXISTS voice_selection (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    provider TEXT NOT NULL CHECK (provider IN ('voicestudio','kokoro')),
+    voice TEXT NOT NULL,
+    profile_id TEXT
+);
+CREATE TABLE IF NOT EXISTS voice_cloud_selection (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    voice TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS voice_effect_settings (
+    id INTEGER PRIMARY KEY CHECK (id=1),
+    preset TEXT NOT NULL CHECK (preset IN ('off','light','medium','strong'))
+);
 CREATE TABLE IF NOT EXISTS voice_cloud_costs (
     voice_turn_id TEXT NOT NULL,
     item_id TEXT NOT NULL,
@@ -50,6 +75,39 @@ CREATE TABLE IF NOT EXISTS hardware_actions (
 );
 CREATE INDEX IF NOT EXISTS hardware_actions_time ON hardware_actions(ts_ms DESC,seq DESC);
 CREATE INDEX IF NOT EXISTS hardware_actions_decision ON hardware_actions(decision_id,seq);
+CREATE INDEX IF NOT EXISTS hardware_actions_group ON hardware_actions(group_id);
+CREATE TABLE IF NOT EXISTS hardware_action_outputs (
+    group_id TEXT NOT NULL,
+    kind TEXT NOT NULL,
+    position INTEGER NOT NULL,
+    decision_id TEXT REFERENCES decisions(decision_id) ON DELETE CASCADE,
+    status TEXT CHECK(status IN ('delivered','suppressed')),
+    reason TEXT,
+    PRIMARY KEY(group_id,kind)
+);
+CREATE INDEX IF NOT EXISTS hardware_action_outputs_decision ON hardware_action_outputs(decision_id);
+CREATE TABLE IF NOT EXISTS ventilation_followups (
+    decision_id TEXT PRIMARY KEY REFERENCES decisions(decision_id) ON DELETE CASCADE,
+    accepted_ms INTEGER NOT NULL,
+    baseline_ppm REAL,
+    recovered_ms INTEGER
+);
+CREATE TRIGGER IF NOT EXISTS ventilation_accepted AFTER INSERT ON feedback WHEN NEW.response='accept' BEGIN
+    INSERT OR IGNORE INTO ventilation_followups(decision_id,accepted_ms,baseline_ppm)
+    SELECT decision_id,NEW.ts_ms,json_extract(snapshot,'$.co2_ppm') FROM decisions
+    WHERE decision_id=NEW.decision_id AND variant='ventilate';
+END;
+CREATE TABLE IF NOT EXISTS hardware_action_groups (
+    seq INTEGER PRIMARY KEY AUTOINCREMENT,
+    group_id TEXT UNIQUE NOT NULL,
+    decision_id TEXT REFERENCES decisions(decision_id) ON DELETE CASCADE,
+    request_id TEXT,
+    status TEXT NOT NULL CHECK(status='suppressed'),
+    published_ms INTEGER NOT NULL,
+    reason TEXT NOT NULL
+);
+CREATE INDEX IF NOT EXISTS hardware_action_groups_time ON hardware_action_groups(published_ms DESC,seq DESC);
+CREATE INDEX IF NOT EXISTS hardware_action_groups_decision ON hardware_action_groups(decision_id,seq);
 CREATE TABLE IF NOT EXISTS source_health (
     source TEXT PRIMARY KEY,
     last_received_ms INTEGER NOT NULL,
@@ -87,13 +145,25 @@ CREATE TABLE IF NOT EXISTS session_events (
     session_id TEXT NOT NULL REFERENCES sessions(session_id) ON DELETE CASCADE
 );
 CREATE INDEX IF NOT EXISTS session_events_session ON session_events(session_id,seq);
+CREATE TABLE IF NOT EXISTS voice_conversations (
+    conversation_id TEXT PRIMARY KEY,
+    engine TEXT NOT NULL DEFAULT 'local',
+    idle_s REAL,
+    max_s REAL,
+    started_ms INTEGER NOT NULL,
+    ended_ms INTEGER,
+    end_reason TEXT,
+    turn_count INTEGER NOT NULL DEFAULT 0,
+    cost_usd_estimate REAL NOT NULL DEFAULT 0
+);
 CREATE TABLE IF NOT EXISTS chat_turns (
     turn_id INTEGER PRIMARY KEY AUTOINCREMENT,
     user_message TEXT NOT NULL,
     source TEXT NOT NULL DEFAULT 'text',
     started_ms INTEGER NOT NULL,
     reply TEXT,
-    status TEXT NOT NULL
+    status TEXT NOT NULL,
+    conversation_id TEXT REFERENCES voice_conversations(conversation_id)
 );
 CREATE TABLE IF NOT EXISTS chat_turn_sessions (
     turn_id INTEGER REFERENCES chat_turns(turn_id) ON DELETE CASCADE,
@@ -128,7 +198,8 @@ CREATE TABLE IF NOT EXISTS profile_proposals (
     source TEXT NOT NULL,
     payload TEXT NOT NULL,
     entry_id TEXT,
-    rejection TEXT
+    rejection TEXT,
+    applied_action TEXT CHECK(applied_action IN ('created','updated','unchanged','retired'))
 );
 CREATE TABLE IF NOT EXISTS session_summaries (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
@@ -138,7 +209,9 @@ CREATE TABLE IF NOT EXISTS session_metadata (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
     mode TEXT NOT NULL,
     timezone TEXT NOT NULL,
-    config_version TEXT NOT NULL REFERENCES profiles(version)
+    config_version TEXT NOT NULL REFERENCES profiles(version),
+    config_profile TEXT NOT NULL DEFAULT 'standard' CHECK(config_profile IN ('standard','demo')),
+    consolidation_min_minutes REAL
 );
 CREATE TABLE IF NOT EXISTS session_records (
     session_id TEXT PRIMARY KEY REFERENCES sessions(session_id) ON DELETE CASCADE,
@@ -162,14 +235,56 @@ class ServiceStore(Store):
     def __init__(self, path=None, **kwargs):
         super().__init__(path, **kwargs)
         try:
-            self.db.executescript(SERVICE_SCHEMA)
+            self.epoch = uuid4().hex
+            self.db.executescript(SERVICE_SCHEMA + ADAPTER_SCHEMA)
             with self.transaction():
+                columns = {row["name"] for row in self.db.execute("PRAGMA table_info(feedback)")}
+                if "exploration_choice" not in columns:
+                    self.db.execute(
+                        "ALTER TABLE feedback ADD COLUMN exploration_choice TEXT "
+                        "CHECK(exploration_choice IN ('short_rest','ventilate'))",
+                    )
+                columns = {row["name"] for row in self.db.execute("PRAGMA table_info(session_metadata)")}
+                if "config_profile" not in columns:
+                    self.db.execute(
+                        "ALTER TABLE session_metadata ADD COLUMN config_profile TEXT NOT NULL DEFAULT 'standard' "
+                        "CHECK(config_profile IN ('standard','demo'))",
+                    )
+                if "consolidation_min_minutes" not in columns:
+                    self.db.execute("ALTER TABLE session_metadata ADD COLUMN consolidation_min_minutes REAL")
+                columns = {row["name"] for row in self.db.execute("PRAGMA table_info(profile_proposals)")}
+                if "applied_action" not in columns:
+                    self.db.execute(
+                        "ALTER TABLE profile_proposals ADD COLUMN applied_action TEXT "
+                        "CHECK(applied_action IN ('created','updated','unchanged','retired'))",
+                    )
+                columns = {row["name"] for row in self.db.execute("PRAGMA table_info(decisions)")}
+                if "interaction_mode" not in columns:
+                    self.db.execute("ALTER TABLE decisions ADD COLUMN interaction_mode TEXT")
                 columns = {row["name"] for row in self.db.execute("PRAGMA table_info(hardware_actions)")}
                 if "request_id" not in columns:
                     self.db.execute("ALTER TABLE hardware_actions ADD COLUMN request_id TEXT")
                 columns = {row["name"] for row in self.db.execute("PRAGMA table_info(chat_turns)")}
                 if "source" not in columns:
                     self.db.execute("ALTER TABLE chat_turns ADD COLUMN source TEXT NOT NULL DEFAULT 'text'")
+                if "conversation_id" not in columns:
+                    self.db.execute("ALTER TABLE chat_turns ADD COLUMN conversation_id TEXT REFERENCES voice_conversations(conversation_id)")
+                columns = {row["name"] for row in self.db.execute("PRAGMA table_info(voice_conversations)")}
+                if "engine" not in columns:
+                    self.db.execute("ALTER TABLE voice_conversations ADD COLUMN engine TEXT NOT NULL DEFAULT 'local'")
+                    self.db.execute("UPDATE voice_conversations SET engine='openai_realtime' WHERE cost_usd_estimate>0 OR "
+                                    "EXISTS (SELECT 1 FROM voice_cloud_costs WHERE voice_turn_id=conversation_id)")
+                for field in ("idle_s", "max_s"):
+                    if field not in columns:
+                        self.db.execute(f"ALTER TABLE voice_conversations ADD COLUMN {field} REAL")
+                self.db.execute("CREATE INDEX IF NOT EXISTS chat_turns_conversation ON chat_turns(conversation_id,turn_id) "
+                                "WHERE conversation_id IS NOT NULL")
+                self.db.execute("CREATE TRIGGER IF NOT EXISTS conversation_turn_added AFTER INSERT ON chat_turns "
+                                "WHEN NEW.conversation_id IS NOT NULL BEGIN UPDATE voice_conversations "
+                                "SET turn_count=turn_count+1 WHERE conversation_id=NEW.conversation_id; END")
+                self.db.execute("CREATE TRIGGER IF NOT EXISTS conversation_turn_removed AFTER DELETE ON chat_turns "
+                                "WHEN OLD.conversation_id IS NOT NULL BEGIN UPDATE voice_conversations "
+                                "SET turn_count=turn_count-1 WHERE conversation_id=OLD.conversation_id; END")
             self.changed = asyncio.Event()
             self.live_transcripts = []
             self.streams_closing = False
@@ -223,6 +338,24 @@ class ServiceStore(Store):
     def voice_cloud_total(self, day):
         return self.db.execute("SELECT COALESCE(SUM(estimated_usd),0) FROM voice_cloud_costs WHERE day=?", (day,)).fetchone()[0]
 
+    def voice_conversations(self, limit):
+        return self.db.execute("SELECT * FROM voice_conversations ORDER BY started_ms DESC,rowid DESC LIMIT ?", (limit,))
+
+    def voice_conversation(self, conversation_id):
+        return self.db.execute("SELECT * FROM voice_conversations WHERE conversation_id=?", (conversation_id,)).fetchone()
+
+    def voice_conversation_turns(self, conversation_id):
+        return self.db.execute(
+            "SELECT c.turn_id,c.user_message,c.reply,c.started_ms,c.status,"
+            "(SELECT json_extract(e.payload,'$.turn') FROM service_events e "
+            "WHERE e.turn_id=c.turn_id AND e.kind='chat_start' ORDER BY e.seq LIMIT 1) AS turn,"
+            "(SELECT e.ts_ms FROM service_events e WHERE e.turn_id=c.turn_id "
+            "AND e.kind IN ('chat_end','chat_cancel','chat_error') ORDER BY e.seq DESC LIMIT 1) AS ended_ms,"
+            "(SELECT e.payload -> '$.timings' FROM service_events e WHERE e.turn_id=c.turn_id "
+            "AND e.kind IN ('chat_end','chat_cancel','chat_error') ORDER BY e.seq DESC LIMIT 1) AS timings "
+            "FROM chat_turns c WHERE c.conversation_id=? ORDER BY c.turn_id", (conversation_id,),
+        )
+
     def voice_wake_count(self, day):
         return self.db.execute("SELECT COUNT(*) FROM service_events WHERE kind='voice_wake' "
                                "AND json_extract(payload,'$.day')=?", (day,)).fetchone()[0]
@@ -247,6 +380,17 @@ class ServiceStore(Store):
     def latest_event_seq(self) -> int:
         row = self.db.execute("SELECT seq FROM sqlite_sequence WHERE name='service_events'").fetchone()
         return row[0] if row else 0
+
+    def interaction_snapshot(self):
+        row = self.db.execute(
+            "SELECT settings.interaction_mode,"
+            "COALESCE((SELECT seq FROM sqlite_sequence WHERE name='service_events'),0) AS seq,"
+            "last.seq AS last_seq,last.ts_ms,json_extract(last.payload,'$.source') AS source "
+            "FROM interaction_settings settings LEFT JOIN service_events last ON last.seq=("
+            "SELECT MAX(seq) FROM service_events WHERE kind='interaction_mode_changed') WHERE settings.id=1",
+        ).fetchone()
+        last = None if row["last_seq"] is None else {"seq": row["last_seq"], "ts_ms": row["ts_ms"], "source": row["source"]}
+        return row["interaction_mode"], row["seq"], last
 
     def unfinished_voice_windows(self):
         return self.db.execute(
@@ -316,20 +460,37 @@ class ServiceStore(Store):
         result = []
         for row in self.db.execute(query, args):
             kind, data = row["kind"], json.loads(row["payload"])
-            if kind in ("action_request", "action_receipt"):
+            if kind == "perception_status":
+                data.setdefault("enrollment", None)
+                data.setdefault("enrolled", data["enrollment"] is not None)
+                data.setdefault("last_enrollment", None)
+                data.setdefault("pending_enrollment", None)
+            elif kind in ("action_request", "action_receipt"):
                 kind = "action_result"
                 data["timeout_ms"] = ACTION_TIMEOUT_MS[data["kind"]]
             elif kind == "decision":
+                for field in OUTPUT_FIELDS:
+                    data.setdefault(field, [])
+                data.setdefault("interaction_mode", None)
                 data.setdefault("feedback_source", "panel" if data.get("feedback") else None)
                 data.setdefault("feedback_word_count", None)
                 data.setdefault("feedback_speech_ms", None)
                 for action in data.get("actions", ()):
+                    for field in OUTPUT_FIELDS:
+                        action.setdefault(field, [])
                     action.setdefault("timeout_ms", ACTION_TIMEOUT_MS[action["kind"]])
                     action.setdefault("request_id", None)
             if kind == "action_result":
+                for field in OUTPUT_FIELDS:
+                    data.setdefault(field, [])
                 data.setdefault("request_id", None)
+            if kind == "voice_conversation" and data.get("phase") == "started":
+                data.setdefault("trigger", None)
+                data.setdefault("engine", None)
+                data.setdefault("idle_s", None)
+                data.setdefault("max_s", None)
             result.append(StreamEvent(
-                seq=row["seq"], ts_ms=row["ts_ms"], kind=kind, turn_id=row["turn_id"], data=data,
+                epoch=self.epoch, seq=row["seq"], ts_ms=row["ts_ms"], kind=kind, turn_id=row["turn_id"], data=data,
             ))
         return result
 
@@ -399,9 +560,11 @@ class ServiceStore(Store):
             "WHERE l.session_id=? AND e.data_origin='simulated' "
             "UNION ALL SELECT 1 FROM decisions WHERE session_id=? "
             "AND json_extract(snapshot,'$.contains_simulated_data')=1 "
+            "UNION ALL SELECT 1 FROM adapter_probe_snapshots a JOIN probes p USING(probe_id) WHERE p.session_id=? "
+            "AND json_extract(a.snapshot,'$.contains_simulated_data')=1 "
             "UNION ALL SELECT 1 FROM session_records WHERE session_id=? "
             "AND json_extract(document,'$.contains_simulated_data')=1 LIMIT 1",
-            (session_id, session_id, session_id, session_id),
+            (session_id, session_id, session_id, session_id, session_id),
         ).fetchone() is not None
 
     def simulated_evidence(self, evidence: str) -> bool:
@@ -417,9 +580,11 @@ class ServiceStore(Store):
             "WHERE l.session_id=? AND e.type=? AND json_extract(e.payload,'$.snapshot.source_kind')='file' "
             "UNION ALL SELECT 1 FROM decisions WHERE session_id=? "
             "AND json_extract(snapshot,'$.contains_replay_data')=1 "
+            "UNION ALL SELECT 1 FROM adapter_probe_snapshots a JOIN probes p USING(probe_id) WHERE p.session_id=? "
+            "AND json_extract(a.snapshot,'$.contains_replay_data')=1 "
             "UNION ALL SELECT 1 FROM session_records WHERE session_id=? "
             "AND json_extract(document,'$.contains_replay_data')=1 LIMIT 1",
-            (session_id, PERCEPTION, session_id, session_id),
+            (session_id, PERCEPTION, session_id, session_id, session_id),
         ).fetchone() is not None
 
     def replay_evidence(self, evidence: str) -> bool:
@@ -429,6 +594,25 @@ class ServiceStore(Store):
         ).fetchone():
             return True
         return self.chat_session_evidence(evidence, self.replay_session)
+
+    def demo_session(self, session_id: str) -> bool:
+        return self.db.execute(
+            "SELECT 1 FROM session_metadata WHERE session_id=? AND config_profile='demo' "
+            "UNION ALL SELECT 1 FROM decisions WHERE session_id=? "
+            "AND json_extract(snapshot,'$.config_profile')='demo' LIMIT 1", (session_id, session_id),
+        ).fetchone() is not None
+
+    def personal_evidence_session(self, session_id: str) -> bool:
+        """Session-level provenance filter for personal history and future training."""
+        return not (self.demo_session(session_id) or self.simulated_session(session_id) or self.replay_session(session_id))
+
+    def demo_evidence(self, evidence: str) -> bool:
+        if self.demo_session(evidence) or self.db.execute(
+            "SELECT 1 FROM events e JOIN session_events l USING(seq) JOIN session_metadata m USING(session_id) "
+            "WHERE e.event_id=? AND m.config_profile='demo' LIMIT 1", (evidence,),
+        ).fetchone():
+            return True
+        return self.chat_session_evidence(evidence, self.demo_session)
 
     def chat_session_evidence(self, evidence: str, check_session) -> bool:
         prefix, _, turn = evidence.partition(":")

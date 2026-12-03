@@ -3,8 +3,11 @@ import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, typ
 import { api } from "../api/client";
 import type { DecisionRecord } from "../api/types";
 import { useNow, useStore } from "../store";
-import { Badge, Empty, ErrorLine, Loading, Panel, ReplayDataBadge, SimBadge, Time } from "../components/ui";
-import { CANDIDATE_LABELS, actionLabel, label } from "../lib/labels";
+import { modeLabel } from "../lib/interactionMode";
+import { omittedSummary, outputAuditOf, type OutputAudit } from "../lib/outputs";
+import { Badge, DemoBadge, Empty, ErrorLine, Loading, Panel, ReplayDataBadge, SimBadge, Time } from "../components/ui";
+import { isDemoProfile } from "../lib/demo";
+import { CANDIDATE_LABELS, actionLabel, decisionReason, label } from "../lib/labels";
 import { BACKEND_LABELS, DecisionDetail, backendOf } from "./DecisionDetail";
 import { ProbeCard } from "./Probe";
 import { feedbackSourceLabel, speechText, voiceView, type VoiceWindow } from "../lib/voice";
@@ -15,6 +18,8 @@ import { clearDecisionRequest, useDecisionRequest } from "../lib/route";
 export const RESPONSE_LABELS: Record<string, string> = { accept: "现在可以", wait: "再等等" };
 /** How long a window without a card on screen keeps its short line. */
 const ORPHAN_SHOW_MS = 10_000;
+/** Narrowest detail that still floats beside the feed; with less room on the left it becomes a full-screen sheet. */
+const SHEET_BELOW = 320;
 
 function actionTone(action: string) {
   if (action === "silent") return "neutral";
@@ -128,6 +133,18 @@ export function Decisions() {
     return () => observer.disconnect();
   }, [open !== null]);
 
+  // Without room for a 320px detail on the left (stacked columns, phones) it covers the screen instead.
+  const sheet = room < SHEET_BELOW;
+  // The sheet covers the page: the page underneath does not scroll, and focus moves into the sheet.
+  const sheetOpen = sheet && open !== null;
+  useEffect(() => {
+    if (!sheetOpen) return;
+    const previous = document.body.style.overflow;
+    document.body.style.overflow = "hidden";
+    detailRef.current?.querySelector<HTMLButtonElement>(".detail-overlay-head .icon-button")?.focus({ preventScroll: true });
+    return () => { document.body.style.overflow = previous; };
+  }, [sheetOpen]);
+
   // 「打开决策」 from the devices page's action log. Filters and the held-back cutoff are dropped so the row can be
   // shown; a decision the page does not have says so instead of doing nothing.
   const requested = useDecisionRequest();
@@ -170,8 +187,8 @@ export function Decisions() {
         <label className="check"><input type="checkbox" checked={currentOnly} disabled={!sessionId} onChange={(e) => setCurrentOnly(e.target.checked)} />仅当前会话</label>
       </>}
       overlay={open && (
-        <div className="detail-overlay" ref={detailRef} role="region" aria-label="决策详情" id="decision-detail"
-          style={{ width: Math.max(320, Math.min(600, room)) }}>
+        <div className={`detail-overlay${sheet ? " sheet" : ""}`} ref={detailRef} role="region" aria-label="决策详情" id="decision-detail"
+          style={sheet ? undefined : { width: Math.min(600, room) }}>
           <header className="detail-overlay-head">
             <h3>决策详情</h3>
             <span className="muted small">上下键换条，Esc 关闭</span>
@@ -180,7 +197,7 @@ export function Decisions() {
           </header>
           <div className="detail-overlay-body">
             <DecisionDetail key={open.decision_id} decision={open as DecisionRecord & Record<string, unknown>}
-              now={now} />
+              now={now} compare />
           </div>
         </div>
       )}>
@@ -231,6 +248,7 @@ function DecisionRow({ decision: d, open, onToggle, now }: {
 }) {
   const backend = backendOf(d as DecisionRecord & Record<string, unknown>);
   const quiet = isQuiet(d);
+  const reason = decisionReason(d.reason);
   return (
     <li className={`decision${open ? " open" : ""}${quiet ? " quiet" : d.emitted ? " loud" : ""}`}>
       <button type="button" className="decision-summary" onClick={onToggle} data-decision={d.decision_id}
@@ -247,14 +265,34 @@ function DecisionRow({ decision: d, open, onToggle, now }: {
           {d.emitted ? <Badge tone="ok" title="已实际输出">已输出</Badge> : <span title="未实际输出（影子或安静）">未输出</span>}
         </span>
         <span className="decision-sim">
+          <ModeMark mode={d.interaction_mode} audit={outputAuditOf(d as unknown as Record<string, unknown>)} />
           {d.emitted && <ActionMark decision={d} now={now} />}
           {d.feedback_answered && <FeedbackMark decision={d} />}
           {d.contains_replay_data && <ReplayDataBadge />}
           {d.contains_simulated_data && <SimBadge title="决策输入含模拟数据" />}
+          {isDemoProfile(d.config_profile) && <DemoBadge />}
         </span>
-        <span className="decision-reason" title={d.reason}>{d.reason}</span>
+        <span className="decision-reason" title={reason.title ?? reason.text}>{reason.text}</span>
       </button>
     </li>
+  );
+}
+
+/**
+ * 「专注」 / 「陪伴」 on each decision: the interaction mode it was made in. Older records without the field show
+ * nothing rather than a guess. The hover and screen-reader text add the channels left out only when the record says
+ * some were (`suppressed_outputs` not empty), with 「专注模式：只发屏幕」 when focus mode was the reason.
+ */
+export function ModeMark({ mode, audit = null }: { mode: string | null | undefined; audit?: OutputAudit | null }) {
+  const name = modeLabel(mode);
+  if (!name) return null;
+  const suppressed = audit?.suppressed ?? [];
+  const omitted = suppressed.length ? `。${omittedSummary(suppressed, { codes: true })}` : "";
+  const title = `作出决策时是${name}模式${omitted}`;
+  return (
+    <span className={`mode-mark mode-mark-${mode}${suppressed.length ? " mode-mark-omits" : ""}`} title={title}>
+      <span aria-hidden>{name}</span><span className="sr-only">{title}</span>
+    </span>
   );
 }
 
@@ -362,6 +400,7 @@ function PendingSuggestions() {
         const response = d.feedback ?? local?.response ?? null;
         const at = d.feedback_ts_ms ?? local?.at ?? null;
         const source = feedbackSourceLabel(d.feedback_source ?? (local ? "panel" : null));
+        const reason = decisionReason(d.reason);
         const window = voiceWindows[d.decision_id];
         const panelAnswered = answered && (d.feedback_source === "panel" || (local !== undefined && d.feedback_source !== "voice"));
         return (
@@ -371,8 +410,9 @@ function PendingSuggestions() {
               <Time ms={d.ts_ms} />
               {d.contains_simulated_data && <SimBadge />}
               {d.contains_replay_data && <ReplayDataBadge />}
+              {isDemoProfile(d.config_profile) && <DemoBadge />}
             </div>
-            <p className="reason">{d.reason}</p>
+            <p className="reason" title={reason.title}>{reason.text}</p>
             {answered ? (
               <div className="small">
                 已回应「{response ? own(RESPONSE_LABELS, response) ?? response : "—"}」{source && <> · {source}</>}

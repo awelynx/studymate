@@ -205,7 +205,7 @@ export function PttControl({ open, block, interrupt, now, stage, health, mic }: 
   open: boolean; block: PttBlock | null; interrupt: boolean; now: number; stage: StageState; health: DialogueHealth | null;
   mic: "board" | "local";
 }) {
-  const state = useSyncExternalStore(ptt.subscribe, ptt.get);
+  const state = useSyncExternalStore(ptt.subscribe, ptt.get, ptt.get);
   const pointer = useRef<number | null>(null);
   const disabled = block !== null;
   const release = (cause: ReleaseCause) => {
@@ -330,7 +330,7 @@ export function PttControl({ open, block, interrupt, now, stage, health, mic }: 
 export function WakeRow({ wake, health, mic, onChanged, inputLoading = false }: {
   wake: WakeHealth; health: DialogueHealth | null; mic: "board" | "local"; onChanged: () => void; inputLoading?: boolean;
 }) {
-  const state = useSyncExternalStore(wakeSwitch.subscribe, wakeSwitch.get);
+  const state = useSyncExternalStore(wakeSwitch.subscribe, wakeSwitch.get, wakeSwitch.get);
   if (!wake.known) return null;
   const shown = state.confirmed ?? wake;
   // Wake needs the voice conversation: when that is unavailable (off, no input, no key, cap reached …) the switch is too.

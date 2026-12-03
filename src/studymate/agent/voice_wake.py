@@ -79,10 +79,12 @@ class VoiceWake:
         self.output = asyncio.Lock()
 
     def start(self):
-        if self.enabled and self.task is None:
+        if self.enabled and not self.closing and self.task is None:
             self.task = asyncio.create_task(self.run())
 
     def set_enabled(self, enabled):
+        if self.service.voice_conversation.active is not None:
+            raise DialogueUnavailable("conversation_active")
         if enabled and (reason := self.unavailable_reason()):
             code = "voice_input_unavailable" if reason == "voice_input_unavailable" else "wake_unavailable"
             raise DialogueUnavailable(code)
@@ -118,6 +120,8 @@ class VoiceWake:
             return "disabled"
         if self.closing:
             return "shutdown"
+        if service.voice_conversation.active is not None:
+            return "conversation_active"
         if service.voice_dialogue.active is not None:
             return "dialogue_active"
         if service.voice.task is not None:
@@ -141,7 +145,7 @@ class VoiceWake:
             reason = "microphone_capture_failed"
         if self.listening and reason is None:
             state = "listening"
-        elif reason in ("disabled", "shutdown", "dialogue_active", "voice_window_active", "chat_busy", "playback_active", "cooldown", None):
+        elif reason in ("disabled", "shutdown", "dialogue_active", "conversation_active", "voice_window_active", "chat_busy", "playback_active", "cooldown", None):
             state = "paused"
         else:
             state = "unavailable"
@@ -167,6 +171,9 @@ class VoiceWake:
 
     async def close(self):
         self.closing = True
+        await self.suspend()
+
+    async def suspend(self):
         if self.task is not None:
             self.task.cancel()
             await asyncio.gather(self.task, return_exceptions=True)

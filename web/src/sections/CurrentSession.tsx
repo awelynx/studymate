@@ -67,7 +67,8 @@ export function CurrentSession() {
             <div><span className="muted">会话</span> <Id value={snap.session_id} keep={14} /></div>
             <div><span className="muted">阶段</span> <Badge tone={phase === "active" ? "ok" : "warn"}>{label(PHASE_LABELS, phase)}</Badge></div>
             <div><span className="muted">目标</span> <span className="num">{goalMs !== null ? duration(goalMs) : "未设定"}</span></div>
-            <div className="grow"><span className="muted">小目标</span> {snap.note ?? <span className="muted">—</span>}</div>
+            <div className="session-note"><span className="muted">小目标</span>{" "}
+              {snap.note ? <span className="session-note-text" title={snap.note}>{snap.note}</span> : <span className="muted">—</span>}</div>
             <div><span className="muted">连续学习</span> <span className="num">{duration(continuous)}</span>
               {goalMs !== null && continuous !== null && <span className="muted num"> / {Math.round((continuous / goalMs) * 100)}%</span>}</div>
             <div><span className="muted">状态</span> {typeof state.state === "string" ? label(STATE_LABELS, state.state) : "—"}</div>

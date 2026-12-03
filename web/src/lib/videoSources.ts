@@ -29,6 +29,9 @@ export interface SourceSwitch {
   error: string | null;
 }
 
+/** The camera board's source: the service's relay of the board's stream, the same one the camera board preview shows. */
+export const CAMERA_BOARD_SOURCE = "device-camera";
+
 export const KIND_LABELS: Record<SourceKind, string> = { camera: "摄像头", file: "文件回放", http: "网络流" };
 
 const KINDS = new Set<string>(["camera", "file", "http"]);

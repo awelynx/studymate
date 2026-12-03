@@ -72,13 +72,22 @@ class Chat:
         job.add_done_callback(self.jobs.discard)
         return turn
 
-    def open_turn(self, message: str, *, source: str) -> int:
+    def open_turn(self, message: str, *, source: str, conversation_id=None, number=None,
+                  started_ms=None, session_at_start=None) -> int:
+        if started_ms is None:
+            started_ms = self.store.clock()
         with self.store.transaction():
             turn = self.db.execute(
-                "INSERT INTO chat_turns(user_message,started_ms,status,source) VALUES(?,?,'running',?)",
-                (message, self.store.clock(), source),
+                "INSERT INTO chat_turns(user_message,started_ms,status,source,conversation_id) VALUES(?,?,'running',?,?)",
+                (message, started_ms, source, conversation_id),
             ).lastrowid
-            self.add(turn, "chat_start", {"message": message, "message_id": f"chat:{turn}", "source": source})
+            data = {"message": message, "message_id": f"chat:{turn}", "source": source}
+            if conversation_id is not None:
+                data.update(conversation_id=conversation_id, turn=number)
+            self.add(turn, "chat_start", data)
+            if session_at_start is not None:
+                self.db.execute("INSERT OR IGNORE INTO chat_turn_sessions "
+                                "SELECT ?,session_id FROM sessions WHERE session_id=?", (turn, session_at_start))
         return turn
 
     def add(self, turn: int, kind: str, data: dict) -> int:

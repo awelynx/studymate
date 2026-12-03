@@ -34,6 +34,7 @@ export type LockEvent =
   | { type: "lock" }
   | { type: "start"; target: TriggerTarget; now: number }
   | { type: "finish"; now: number; cooldownMs: number }
+  | { type: "extend-cooldown"; now: number; cooldownMs: number }
   | { type: "tick"; now: number };
 
 export function lockReducer(state: LockState, event: LockEvent): LockState {
@@ -47,6 +48,12 @@ export function lockReducer(state: LockState, event: LockEvent): LockState {
       return { ...state, running: event.target, lastActivity: event.now };
     case "finish":
       return { ...state, running: null, lastActivity: event.now, cooldownUntil: event.now + Math.max(0, event.cooldownMs), cooldownMs: Math.max(0, event.cooldownMs) };
+    case "extend-cooldown": {
+      const cooldownUntil = event.now + event.cooldownMs;
+      return event.cooldownMs > 0 && cooldownUntil > state.cooldownUntil
+        ? { ...state, cooldownUntil, cooldownMs: event.cooldownMs }
+        : state;
+    }
     case "tick":
       // A request in flight keeps the block open; the timer restarts when it ends.
       if (state.unlocked && state.running === null && event.now - state.lastActivity >= AUTO_LOCK_MS) return { ...state, unlocked: false };

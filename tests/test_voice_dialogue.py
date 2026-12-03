@@ -121,6 +121,12 @@ async def dialogue_api(board, monkeypatch, *, replies, followups=(), synth_failu
     outputs = []
     monkeypatch.setitem(voice_dialogue.VOICE_MODELS, "ollama", lambda _: model)
     monkeypatch.setattr(voice_dialogue, "VoiceSynth", lambda _: synth)
+    async def classify(self, text):
+        from studymate.agent.voice_intents import normalized
+        return {"start a session for twenty minutes": "start_session", "start studying": "start_session",
+                "im done": "stop_session", "stop the session": "stop_session"}.get(normalized(text), "none"), "fixture"
+
+    monkeypatch.setattr("studymate.agent.voice_intents.IntentClassifier.classify", classify)
 
     async def prepare(self):
         self.source, self.recognizer, self.vad = audio, recognition, VAD()
@@ -235,10 +241,10 @@ def test_ptt_streams_first_synthesis_before_filler_ends_and_stores_two_sentences
 
 
 @pytest.mark.parametrize(("message", "already_active", "expected", "active_after"), [
-    ("Start a session for twenty minutes.", False, SESSION_STARTED, True),
-    ("Start studying!", True, SESSION_ACTIVE, True),
-    ("I'm done.", True, SESSION_ENDED, False),
-    ("Stop the session.", False, SESSION_ABSENT, False),
+    ("Start a session for twenty minutes.", False, "Twenty minutes. Starting now. I'll keep quiet.", True),
+    ("Start studying!", True, "A study session is already running.", True),
+    ("I'm done.", True, "Nice work. Zero minutes of focus. I've saved today's notes.", False),
+    ("Stop the session.", False, "There is no active study session.", False),
 ])
 def test_fixed_voice_commands_bypass_model(main_board, monkeypatch, message, already_active, expected, active_after):
     async def run():
@@ -248,9 +254,9 @@ def test_fixed_voice_commands_bypass_model(main_board, monkeypatch, message, alr
                 await client.post("/sessions/start", json={"goal_minutes": 18})
             await press_and_release(client, audio)
             await asyncio.wait_for(service.voice_dialogue.active, 1)
-            assert outputs == [expected]
+            assert " ".join(outputs) == expected
             assert not model.calls and bool(service.session_id) == active_after
-            if expected == SESSION_STARTED:
+            if message.startswith("Start a session"):
                 assert service.db.execute("SELECT goal_minutes FROM sessions").fetchone()[0] == 20
             assert stored_dialogue(service)[0][1:] == (expected, "voice", "completed")
 
@@ -389,6 +395,7 @@ class Handler(BaseHTTPRequestHandler):
     def do_POST(self):
         payload = json.loads(self.rfile.read(int(self.headers['Content-Length'])))
         assert payload['num_step'] == 8 and payload['voice'] == '123'
+        assert payload['duration'] == (1.0 if payload['input'] == 'All set.' else 2.0)
         self.send_response(200)
         self.end_headers()
         self.wfile.write(b'wave')
@@ -413,9 +420,10 @@ HTTPServer(('127.0.0.1', int(os.environ['FIXTURE_PORT'])), Handler).serve_foreve
     async def run():
         from studymate.agent.service_types import ServiceSettings
 
-        provider = voice_synth.VoiceSynth(ServiceSettings(voice_name="Fixture"))
+        provider = voice_synth.VoiceSynth(ServiceSettings(voice_name="Fixture", voice_voicestudio_words_per_second=3.0))
         await provider.start()
         assert provider.ready and marker.exists()
+        assert await provider.synthesize("Here are six words for you.") == CLIP
         parent = provider.process.pid
         child = int((tmp_path / "child.pid").read_text())
         await provider.close()

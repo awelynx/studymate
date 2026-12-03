@@ -32,7 +32,8 @@ def wav_fixture(samples):
     return output.getvalue()
 
 
-def test_build_offline_cache_http_and_incremental(tmp_path, monkeypatch):
+@pytest.mark.parametrize("rate", [None, 3.0])
+def test_build_offline_cache_http_and_incremental(tmp_path, monkeypatch, rate):
     database = tmp_path / "omnivoice.db"
     with sqlite3.connect(database) as db:
         db.execute("CREATE TABLE voice_profiles(id TEXT, name TEXT, seed INT)")
@@ -52,6 +53,8 @@ def test_build_offline_cache_http_and_incremental(tmp_path, monkeypatch):
         payload = json.loads(request.content)
         text = payload.pop("input")
         is_selftest = text in dict(voice_cache.SELFTEST_PHRASES)
+        if rate is not None and not is_selftest:
+            assert payload.pop("duration") == round(min(8.0, max(1.0, len(text.split()) / rate)), 2)
         assert payload == {"voice": "2" if is_selftest else "1", "model": "omnivoice",
                            "language": "en", "response_format": "wav", "num_step": 16}
         requests.append(text)
@@ -68,32 +71,36 @@ def test_build_offline_cache_http_and_incremental(tmp_path, monkeypatch):
         with httpx.Client(transport=httpx.MockTransport(respond), base_url="http://127.0.0.1") as client:
             yield voice_cache.VoiceStudio(client, tmp_path)
 
-    settings = ServiceSettings(voice_name="Fixture", voice_dialogue_steps=5)
-    cache = voice_cache.VoiceCache(settings.voice_name, tmp_path)
+    settings = ServiceSettings(voice_name="Fixture", voice_dialogue_steps=5,
+                               voice_voicestudio_words_per_second=rate)
+    cache = voice_cache.VoiceCache(settings.voice_name, tmp_path, words_per_second=rate)
     first = voice_cache.build(settings, cache=cache, backend=backend)
-    assert len(first) == len(requests) == 18
+    reminder_count = len(voice_cache.phrases(settings))
+    assert len(first) == len(requests) == 18 + len(voice_cache.BUDDY_MODE_PHRASES)
     assert all(clip["duration_s"] > 0 and not clip["reused"] for clip in first)
     assert {clip["synthesis"]["num_step"] for clip in first} == {16}
-    assert all(cache.read(clip["text"]) for clip in first[:8])
+    assert all(cache.read(clip["text"]) for clip in first[:reminder_count])
+    different_rate = voice_cache.VoiceCache(settings.voice_name, tmp_path, words_per_second=2.0)
+    assert different_rate.read(first[0]["text"]) is None
     legacy = cache.manifest()
     legacy["clips"][first[0]["text_sha256"]]["synthesis"].pop("num_step")
     assert cache.read(first[0]["text"], legacy) is not None
     test_cache = voice_cache.VoiceCache("Demo Voice", tmp_path / "selftest")
-    assert all(test_cache.read(clip["text"]) for clip in first[8:10])
+    assert all(test_cache.read(clip["text"]) for clip in first[reminder_count:reminder_count + 2])
     assert all(clip["reused"] for clip in voice_cache.build(settings, cache=cache, backend=backend))
-    assert len(requests) == 18
+    assert len(requests) == len(first)
 
     settings.action_map["wrapup"].voice = "A new wrap-up reminder."
     assert sum(not clip["reused"] for clip in voice_cache.build(settings, cache=cache, backend=backend)) == 1
-    assert requests[18:] == ["A new wrap-up reminder."]
+    assert requests[len(first):] == ["A new wrap-up reminder."]
 
     with sqlite3.connect(database) as db:
         db.execute("UPDATE voice_profiles SET seed=6 WHERE id='1'")
     changed = voice_cache.build(settings, cache=cache, backend=backend)
-    assert all(not clip["reused"] for clip in changed[:8])
-    assert all(clip["reused"] for clip in changed[8:10])
-    assert all(not clip["reused"] for clip in changed[10:])
-    assert len(requests) == 35
+    assert all(not clip["reused"] for clip in changed[:reminder_count])
+    assert all(clip["reused"] for clip in changed[reminder_count:reminder_count + 2])
+    assert all(not clip["reused"] for clip in changed[reminder_count + 2:])
+    assert len(requests) == len(first) * 2 - 1
     with pytest.raises(ValueError, match="available: Fixture"):
         voice_cache.build(ServiceSettings(voice_name="unknown voice"),
                           cache=voice_cache.VoiceCache("unknown voice", tmp_path), backend=backend)
@@ -222,6 +229,10 @@ def test_live_window_waits_for_all_receipts_records_intent_but_not_transcript(
                 decision = await trigger_short_rest(client, service, clock)
                 assert decision.actions[-1].result == "skipped"
                 assert decision.actions[-1].error == "voice_cache_missing"
+                assert decision.delivered_outputs == ["display", "gesture", "sound"]
+                assert [item.model_dump() for item in decision.suppressed_outputs] == [
+                    {"kind": "voice", "reason": "voice_cache_missing"},
+                ]
                 assert not service.voice.source.entered.is_set()
                 assert [post[1] for post in main_board.posts] == ["display", "gesture", "sound"]
                 clock[0] += 300
@@ -519,6 +530,8 @@ def test_voice_window_ends_during_server_shutdown_and_resumes_once(main_board, t
     async def run():
         path = tmp_path / "service.sqlite"
         clock = [NOW]
+        with ServiceStore(path) as store:
+            store.db.execute("UPDATE interaction_settings SET interaction_mode='buddy' WHERE id=1")
         settings = ServiceSettings(
             environment_source="device", personal_source="http", main_url=main_board.url,
             camera_url=None, main_action_token=TOKEN, voice_input="mac", decision_model_dir="missing",
@@ -569,7 +582,8 @@ def test_voice_window_ends_during_server_shutdown_and_resumes_once(main_board, t
                 async with asyncio.timeout(1):
                     async for chunk in replay:
                         if "event: voice_window" in chunk:
-                            assert json.loads(chunk.split("data: ", 1)[1]) == ended
+                            assert reopened.store.epoch != ended["epoch"]
+                            assert json.loads(chunk.split("data: ", 1)[1]) == {**ended, "epoch": reopened.store.epoch}
                             break
             finally:
                 await replay.aclose()

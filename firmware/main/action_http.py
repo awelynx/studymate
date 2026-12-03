@@ -66,13 +66,15 @@ class Request:
         if len(fields) != 3 or not fields[2].startswith(b"HTTP/"):
             raise ValueError("invalid_request")
         method, path, _ = fields
-        path = path.split(b"?", 1)[0]
+        path, _, query = path.partition(b"?")
         actions = self.server.actions
-        if method == b"GET":
+        if method == b"GET" and path != b"/taps":
             if path == b"/status":
                 self.respond(dict(self.server.device.status(), **actions.status()))
             elif path == b"/reading":
                 self.respond(self.server.readings.payload())
+            elif path == b"/motion" and self.server.accelerometer is not None:
+                self.respond(self.server.accelerometer.payload())
             elif path.startswith(b"/action/"):
                 action_id = path[len(b"/action/"):].decode()
                 result = actions.lookup(action_id) if valid_id(action_id) else None
@@ -83,7 +85,8 @@ class Request:
             else:
                 self.respond({"error": "not_found"}, "404 Not Found")
             return
-        if method != b"POST" or path not in (b"/action", b"/audio"):
+        polling_taps = method == b"GET" and path == b"/taps" and self.server.accelerometer is not None
+        if not polling_taps and (method != b"POST" or path not in (b"/action", b"/audio")):
             self.respond({"error": "not_found"}, "404 Not Found")
             return
         values = {}
@@ -95,6 +98,18 @@ class Request:
             values[key] = value.strip()
         if not same_token(self.server.token, values.get(b"x-studymate-token", b"")):
             self.respond({"error": "unauthorized"}, "401 Unauthorized")
+            return
+        if polling_taps:
+            after, boot_id = 0, None
+            for item in query.split(b"&") if query else ():
+                key, _, value = item.partition(b"=")
+                if key == b"after" and value.isdigit() and len(value) <= 12:
+                    after = int(value)
+                elif key == b"boot_id" and len(value) == 16 and all(char in b"0123456789abcdef" for char in value):
+                    boot_id = value.decode()
+                else:
+                    raise ValueError("invalid_tap_query")
+            self.respond(self.server.accelerometer.taps(after, boot_id, self.server.device.uptime_ms))
             return
         length_header = values.get(b"content-length", b"")
         length = int(length_header) if length_header.isdigit() else None
@@ -199,8 +214,9 @@ class Request:
 
 
 class MainHTTP:
-    def __init__(self, device, readings, actions):
+    def __init__(self, device, readings, actions, *, accelerometer=None):
         self.device, self.readings, self.actions = device, readings, actions
+        self.accelerometer = accelerometer
         self.requests = []
         self.audio_owner = None
         try:

@@ -1,17 +1,20 @@
 import asyncio
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from datetime import date, datetime, timezone
 import json
+from pathlib import Path
 import sqlite3
 
 import httpx
 import pytest
 
 from studymate.agent.http_service import create_app, subscribe
+from studymate.agent.fast_decisions import hard_rule
 from studymate.agent.model import Call, CodexCliProvider, DialogueOutput, FakeProvider, ModelError, select_model
-from studymate.agent.service import StudyService
+from studymate.agent.service import StudyService, load_service_settings
 from studymate.agent.service_store import ServiceStore
-from studymate.agent.service_types import MemoryText, ServiceSettings, StartInput
+from studymate.agent.service_types import MemoryText, ServiceSettings, SessionRecord, StartInput
+from studymate.agent.session_records import PROFILE_EN_MAX_CHARS, SUMMARY_EN_MAX_WORDS, limit_english, template, word_count
 from studymate.agent.simulate import START_MS
 from studymate.agent.sources import Simulator
 
@@ -61,6 +64,137 @@ def wire_event(frame):
     return json.loads(frame.split("data: ", 1)[1])
 
 
+EXAMPLES = Path(__file__).resolve().parents[1] / "examples"
+
+
+def test_demo_config_and_health_differences(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+
+    async def run():
+        mvp = load_service_settings(EXAMPLES / "mvp-service.toml")
+        demo = load_service_settings(EXAMPLES / "demo-service.toml")
+        assert mvp.model_dump(exclude={"config_profile", "agent", "consolidation_min_minutes"}) == demo.model_dump(
+            exclude={"config_profile", "agent", "consolidation_min_minutes"},
+        )
+        expected = {
+            "agent.policy.cooldown_seconds": (300, 60),
+            "agent.policy.max_suggestions": (3, 6),
+            "agent.policy.repeated_rejection_cooldown_seconds": (900, 180),
+            "agent.policy.spacing_seconds": (600, 120),
+            "agent.probes.count": (2, 0),
+            "agent.state.auto_away_rest_seconds": (120, 30),
+            "consolidation_min_minutes": (5, 1),
+        }
+        configs = []
+        for selected in (mvp, demo):
+            isolated = selected.without_perception().model_copy(update={
+                "environment_source": "http", "voice_enabled": False, "main_url": None, "camera_url": None,
+            })
+            app = create_app(":memory:", settings=isolated, force_fake=True, clock=Clock())
+            async with app.router.lifespan_context(app), httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url="http://test",
+            ) as client:
+                health = (await client.get("/health")).json()
+                assert health["config_profile"] == selected.config_profile
+                assert {item["key"]: (item["standard"], item["demo"]) for item in health["config_differences"]} == (
+                    expected if selected is demo else {}
+                )
+                configs.append(app.state.service.config)
+        standard, demo_config = configs
+        assert demo_config.environment == standard.environment
+        assert demo_config.state == replace(standard.state, auto_away_rest_seconds=30)
+        assert demo_config.probes == replace(standard.probes, count=0)
+        assert demo_config.policy == replace(standard.policy, cooldown_seconds=60, spacing_seconds=120,
+                                             repeated_rejection_cooldown_seconds=180, max_suggestions=6)
+        at = 200_000
+        snapshot = {"person_ts_ms": at, "state": "pause", "last_rejected_ms": at - 120_000, "rejections": 2}
+        assert hard_rule(snapshot, at, standard) == "rejection_cooldown"
+        assert hard_rule(snapshot, at, demo_config) == "repeated_rejection_cooldown"
+
+    asyncio.run(run())
+
+
+def test_demo_records_and_profile_evidence_survive_restart(tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    path = tmp_path / "demo.sqlite3"
+    clock = Clock()
+    demo = load_service_settings(EXAMPLES / "demo-service.toml").without_perception().model_copy(update={
+        "personal_source": "http", "environment_source": "http", "voice_enabled": False,
+        "main_url": None, "camera_url": None,
+    })
+
+    async def run():
+        with ServiceStore(path, clock=clock) as store:
+            provider = FakeProvider()
+            service = StudyService(store, demo, provider)
+            for index in range(3):
+                started = service.session("start", StartInput(goal_minutes=1.0)).session_id
+                turn = service.chat.open_turn("测试", source="text")
+                first = person(clock.now + 1, "natural_pause")
+                for elapsed in (1, 10_001, 20_001, 30_001, 40_001, 50_001, 60_001):
+                    clock.now = first["ts_ms"] - 1 + elapsed
+                    service.ingest([person(clock.now, "natural_pause")])
+                    service.step(clock.now)
+                assert not store.db.execute("SELECT 1 FROM probes WHERE session_id=?", (started,)).fetchone()
+                service.session("stop")
+                evidence = (started, first["event_id"], f"chat:{turn}")
+                if index < 2:
+                    provider.responses.append({
+                        "summary": "完成学习。", "summary_en": "Finished studying.",
+                        "proposals": [
+                            proposal(ref, entry_id=None, text_en="I study with pen and paper.")
+                            for ref in evidence[:2]
+                        ],
+                    })
+                    assert (await service.consolidate(started)).method == "model"
+                    assert [item.reason for item in service.record(started).profile_proposals] == ["demo_evidence"] * 2
+                record = service.recalculate(started)
+                assert record.config_profile == "demo"
+                assert not record.contains_simulated_data and not record.contains_replay_data
+                assert record.decisions and all(row.config_profile == "demo" for row in record.decisions)
+                assert service.profile.propose(proposal(evidence[2]), "chat").reason == "demo_evidence"
+                assert not store.personal_evidence_session(started)
+                clock.now += 1000
+            decision_events = [event for event in store.events_after(0) if event.kind == "decision"]
+            assert decision_events and all(event.data["config_profile"] == "demo" for event in decision_events)
+        with ServiceStore(path, clock=clock) as store:
+            service = StudyService(store, settings(), FakeProvider())
+            assert service.health().config_profile == "standard"
+            summary = await service.consolidate(started)
+            assert summary.method == "template" and summary.config_profile == "demo"
+            assert service.recalculate(started).config_profile == "demo"
+            assert service.decision_history(clock.now)["habitual_ms"] is None
+            assert all(row["config_profile"] == "demo" for row in service.today())
+            assert not service.profile.rebuild().entries
+            standard = service.session("start", StartInput(goal_minutes=1.0)).session_id
+            clock.now += 1000
+            service.session("stop")
+            assert service.recalculate(standard).config_profile == "standard"
+            assert store.personal_evidence_session(standard)
+
+    asyncio.run(run())
+
+
+def test_old_database_sessions_default_to_standard(tmp_path):
+    path = tmp_path / "old.sqlite3"
+    clock = Clock()
+    with ServiceStore(path, clock=clock) as store:
+        service = StudyService(store, settings(), FakeProvider())
+        session_id = service.session("start", StartInput()).session_id
+        clock.now += 1000
+        service.session("stop")
+        assert service.recalculate(session_id).config_profile == "standard"
+        store.db.execute("ALTER TABLE session_metadata DROP COLUMN config_profile")
+        store.db.execute("ALTER TABLE session_metadata DROP COLUMN consolidation_min_minutes")
+        store.db.execute("UPDATE session_records SET document=json_remove(document,'$.config_profile')")
+
+    with ServiceStore(path, clock=clock) as store:
+        service = StudyService(store, settings(), FakeProvider())
+        assert service.record(session_id).config_profile == "standard"
+        assert service.recalculate(session_id).config_profile == "standard"
+        assert store.personal_evidence_session(session_id)
+
+
 def test_http_endpoints_and_chat_sse_history(tmp_path):
     async def run():
         clock = Clock()
@@ -95,6 +229,8 @@ def test_http_endpoints_and_chat_sse_history(tmp_path):
             after = history[1]["seq"]
             resumed = await client.get(f"/chat/turns/{turn}/events", headers={"Last-Event-ID": str(after)})
             assert [wire_event(frame) for frame in resumed.text.strip().split("\n\n")] == history[2:]
+            assert chat.headers["X-StudyMate-Epoch"] == resumed.headers["X-StudyMate-Epoch"] == health["epoch"]
+            assert all(event["epoch"] == health["epoch"] for event in history)
             assert (await client.get("/chat/history", params={"after": history[-1]["seq"]})).json() == []
             for action in ("pause", "resume", "break", "break", "stop"):
                 assert (await client.post(f"/sessions/{action}")).status_code == 200
@@ -121,6 +257,7 @@ def test_general_sse_resumes_across_restart_without_reusing_ids(tmp_path):
             decision = wire_event(await anext(subscription))
             assert second["seq"] > first.seq and second["kind"] == "state"
             assert decision["seq"] > second["seq"] and decision["kind"] == "decision"
+            assert second["epoch"] == decision["epoch"] == store.epoch != first.epoch
             await subscription.aclose()
 
     asyncio.run(run())
@@ -277,7 +414,9 @@ def test_delete_session_invalidates_evidence_and_rebuild_is_repeatable():
             assert service.profile.get(surviving.entry_id).status == "active"
 
 
-@pytest.mark.parametrize("path", ["proposal", "empty", "failure", "fake", "short", "simulated"])
+@pytest.mark.parametrize("path", [
+    "proposal", "empty", "failure", "fake", "short", "simulated", "trimmed", "over_limit", "chinese_over_limit",
+])
 def test_consolidation_and_record_recomputation(path):
     async def run():
         clock = Clock()
@@ -294,15 +433,36 @@ def test_consolidation_and_record_recomputation(path):
             clock.now += 10_000
             service.session("resume")
             clock.now += 10_000 if path == "short" else 305_000
-            if path in {"proposal", "empty", "simulated"}:
-                items = [proposal(session_id, entry_id=None)] if path != "empty" else []
-                provider.responses.append({"summary": "完成学习。", "proposals": items})
+            model_chinese = "完成学习。"
+            model_english = "Finished studying."
+            profile_english = "I study with pen and paper."
+            if path == "trimmed":
+                model_english += " " + "word " * 30 + "word."
+                profile_english += " " + "word " * 18 + "word."
+            elif path == "over_limit":
+                model_english = "word " * 30 + "word."
+                profile_english = "word " * 18 + "word."
+            elif path == "chinese_over_limit":
+                model_chinese = "学" * 121
+            if path in {"proposal", "empty", "simulated", "trimmed", "over_limit", "chinese_over_limit"}:
+                items = [proposal(session_id, entry_id=None, text_en=profile_english)] if path != "empty" else []
+                provider.responses.append({"summary": model_chinese, "summary_en": model_english, "proposals": items})
             elif path == "failure":
                 provider.responses.append(ModelError("fixture_failure", elapsed_ms=23))
             service.session("stop")
             summary = await service.consolidate(session_id)
-            expected = {"proposal": "model", "empty": "model", "simulated": "model", "short": "skipped"}.get(path, "template")
+            uses_model = path in {"proposal", "empty", "simulated", "trimmed", "over_limit"}
+            expected = "model" if uses_model else "skipped" if path == "short" else "template"
             assert summary.method == expected
+            if uses_model:
+                assert summary.summary == "完成学习。"
+                assert summary.error is None
+            if expected == "template" or path == "over_limit":
+                assert summary.summary_en == "Studied 5.17 minutes, 1 break. No suggestions. No self-check."
+            elif uses_model:
+                assert summary.summary_en == "Finished studying."
+            else:
+                assert summary.summary_en is None
             record = service.record(session_id)
             assert record.summary == summary
             assert record.environment.co2_mean_ppm == 860
@@ -312,8 +472,12 @@ def test_consolidation_and_record_recomputation(path):
             assert record.summary.contains_simulated_data == record.contains_simulated_data
             assert service.recalculate(session_id) == record
             assert service.records(date(2027, 1, 15)) == [record]
-            if path == "proposal":
-                assert record.profile_proposals[0].status == "accepted"
+            if path in {"proposal", "trimmed", "over_limit"}:
+                result = record.profile_proposals[0]
+                assert (result.status, result.action) == ("accepted", "created")
+                entry = service.profile.get(result.entry_id)
+                assert entry.text == "我用纸笔复习"
+                assert entry.text_en == (None if path == "over_limit" else "I study with pen and paper.")
             elif path == "simulated":
                 assert record.profile_proposals[0].reason == "simulated_evidence"
             else:
@@ -322,6 +486,10 @@ def test_consolidation_and_record_recomputation(path):
                 assert summary.error == "fixture_failure" and summary.model_elapsed_ms == 23
             if path == "fake":
                 assert summary.error == "fake_model"
+            if path == "chinese_over_limit":
+                assert summary.error == "invalid_summary"
+            event = next(event for event in store.events_after(0) if event.kind == "session_record")
+            assert event.data["summary"]["summary_en"] == summary.summary_en
             assert await service.consolidate(session_id) is None
 
     asyncio.run(run())
@@ -337,7 +505,9 @@ def test_consolidation_prompts_label_only_this_sessions_probe_answers():
 
     async def run():
         clock = Clock()
-        provider = CapturePrompt(structured=[{"summary": "完成学习。", "proposals": []}] * 3)
+        provider = CapturePrompt(structured=[
+            {"summary": "完成学习。", "summary_en": "Finished studying.", "proposals": []},
+        ] * 3)
         with ServiceStore(":memory:", clock=clock) as store:
             service = StudyService(store, settings(), provider)
 
@@ -375,6 +545,157 @@ def test_consolidation_prompts_label_only_this_sessions_probe_answers():
             assert first not in provider.prompts[1] and second not in provider.prompts[2]
             assert "recent_energy" not in provider.prompts[2]
             assert "自评只引用本段记录里的探针回答，按问题原文转述，不要改写它的含义；本段没有回答就写没有自评。" in provider.prompts[2]
+            assert len(provider.prompts) == 3
+            assert "不超过 30 个英文单词" in provider.prompts[2]
+            assert "text_en 不超过 90 个字符" in provider.prompts[2]
+            assert "只陈述事实" in provider.prompts[2]
+
+    asyncio.run(run())
+
+
+def test_consolidation_template_uses_the_same_facts_in_both_languages():
+    record = SessionRecord.model_validate_json((EXAMPLES / "simulated-session-record.json").read_text())
+    suggestion = next(item for item in record.decisions if item.variant == "short_rest")
+    record.decisions += [
+        suggestion.model_copy(update={"emitted": True, "feedback": "accept"}),
+        suggestion.model_copy(update={"emitted": True, "variant": "ventilate", "feedback": "wait"}),
+        suggestion.model_copy(update={"emitted": True, "action": "suggest_wrapup", "variant": None}),
+        suggestion.model_copy(update={"emitted": True, "action": "selfcheck", "variant": None}),
+        suggestion.model_copy(update={"emitted": True, "action": "exploration", "variant": None}),
+    ]
+    record.exploration_count = 1
+    record.probes[0].activity = "distracted"
+    chinese, english = template(record)
+    assert chinese == (
+        "有效学习6.50分钟，休息1次。发出4次建议（短休、通风、收尾、自查），接受1次，暂缓1次。探索提问1次。"
+        "自评已回答1次，最近一次为刚才在做或想什么？→被外界分心、精力怎么样？→足、刚才适合被提醒吗？→说不清。"
+    )
+    assert english == (
+        "Studied 6.5 minutes, 1 break. 4 suggestions (short break, ventilate, wrap-up, self-check), 1 accepted, 1 deferred. "
+        "1 exploration question. 1 self-check answered. Latest reported external distraction, good energy, timing unclear."
+    )
+    assert word_count(english) == 30
+
+
+def test_english_limits_keep_whole_sentences_at_exact_boundaries():
+    words = " ".join(["Reviewed", *["notes"] * 28, "today."])
+    assert word_count(words) == 30
+    assert limit_english(words, SUMMARY_EN_MAX_WORDS, word_count) == words
+    assert limit_english(words + " Then paused.", SUMMARY_EN_MAX_WORDS, word_count) == words
+    assert limit_english(words.replace(" today.", " again today."), SUMMARY_EN_MAX_WORDS, word_count) is None
+
+    characters = '"I review my class notes in a notebook before starting the next set of practice questions."'
+    assert len(characters) == 91
+    exactly_90 = characters.replace("I review", "I study")
+    assert len(exactly_90) == 90
+    assert limit_english(exactly_90, PROFILE_EN_MAX_CHARS) == exactly_90
+    assert limit_english(exactly_90 + " Then I take a break.", PROFILE_EN_MAX_CHARS) == exactly_90
+    assert limit_english(characters, PROFILE_EN_MAX_CHARS) is None
+
+
+def test_english_limits_skip_abbreviations_and_decimal_points():
+    sentence = "Dr. Lee studied for 5.17 minutes, e.g. by reviewing notes."
+    assert limit_english(sentence + " Then paused.", len(sentence)) == sentence
+    assert limit_english(sentence, len(sentence) - 1) is None
+
+
+def test_profile_actions_survive_record_recomputation_and_rebuild():
+    async def run():
+        clock = Clock()
+        app = create_app(":memory:", settings=settings(), clock=clock, force_fake=True)
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as client:
+            session_id = (await client.post("/sessions/start")).json()["session_id"]
+            request = proposal(session_id, text_en="I review with pen and paper.")
+            created = (await client.post("/profile/proposals", json=request)).json()
+            assert created["action"] == "created"
+            entry_id = created["entry_id"]
+            entry_url = f"/profile/{entry_id}"
+
+            clock.now += 1
+            updated = (await client.post("/profile/proposals", json={
+                **request, "action": "update", "entry_id": entry_id, "text_en": "I study with pen and paper.",
+            })).json()
+            assert updated["action"] == "updated"
+            entry = (await client.get("/profile")).json()[0]
+            assert entry["text_en"] == "I study with pen and paper."
+
+            clock.now += 1
+            unchanged = (await client.patch(entry_url, json={"text": request["text"]})).json()
+            assert unchanged["action"] == "unchanged"
+            assert unchanged["status"] == "accepted"
+            assert (await client.get("/profile")).json()[0] == entry
+
+            edited = (await client.patch(entry_url, json={"text": "我用纸笔做笔记"})).json()
+            assert edited["action"] == "updated"
+            assert (await client.get("/profile")).json()[0]["text_en"] is None
+
+            retired = (await client.delete(entry_url)).json()
+            assert retired["action"] == "retired"
+            rejected = (await client.delete(entry_url)).json()
+            assert (rejected["status"], rejected["action"]) == ("rejected", None)
+            assert (await client.post("/sessions/stop")).status_code == 200
+            await app.state.service.consolidate(session_id)
+
+            outcomes = [created, updated, unchanged, edited, retired, rejected]
+            record_url = f"/records/{session_id}"
+            assert (await client.get(record_url)).json()["profile_proposals"] == outcomes
+            assert (await client.post(f"{record_url}/recompute")).json()["profile_proposals"] == outcomes
+            final_profile = (await client.get("/profile")).json()
+            assert final_profile[0]["status"] == "retired"
+            assert (await client.post("/profile/rebuild")).json() == {"entries": 1, "skipped_proposals": 0}
+            assert (await client.get("/profile")).json() == final_profile
+
+    asyncio.run(run())
+
+
+def test_legacy_summary_profile_and_proposals_are_read_without_backfill(tmp_path):
+    async def run():
+        clock = Clock()
+        db = tmp_path / "legacy.db"
+        with ServiceStore(db, clock=clock) as store:
+            service = StudyService(store, settings(), FakeProvider())
+            evidence = person(clock.now, "paper_study")
+            assert service.ingest([evidence])[0].status == "accepted"
+            ref = evidence["event_id"]
+            entry_id = service.profile.propose(proposal(ref), "user").entry_id
+            session_id = service.session("start", StartInput()).session_id
+            frozen = service.snapshot().profile_version
+            edit = service.profile.user_edit(entry_id, "纸笔复习", session_id=session_id)
+            clock.now += 320_000
+            service.session("stop")
+            assert (await service.consolidate(session_id)).method == "template"
+
+            store.db.execute("UPDATE session_summaries SET document=json_remove(document,'$.summary_en')")
+            store.db.execute(
+                "UPDATE session_records SET document=json_remove(document,'$.summary.summary_en','$.profile_proposals[0].action')",
+            )
+            store.db.execute("UPDATE profile_entries SET document=json_remove(document,'$.text_en')")
+            store.db.execute("ALTER TABLE profile_proposals DROP COLUMN applied_action")
+            documents = {
+                table: store.db.execute(f"SELECT document FROM {table}").fetchone()[0]
+                for table in ("session_summaries", "session_records", "profile_entries")
+            }
+
+        app = create_app(db, settings=settings(), clock=clock, force_fake=True)
+        async with app.router.lifespan_context(app), httpx.AsyncClient(
+            transport=httpx.ASGITransport(app=app), base_url="http://test",
+        ) as client:
+            record_url = f"/records/{session_id}"
+            record = (await client.get(record_url)).json()
+            assert record["summary"]["summary_en"] is None
+            assert record["summary"]["summary"] == json.loads(documents["session_summaries"])["summary"]
+            assert record["profile_proposals"] == [edit.model_dump() | {"action": None}]
+            assert (await client.get("/records", params={"day": "2027-01-15"})).json() == [record]
+            assert (await client.get("/profile")).json()[0]["text_en"] is None
+            assert (await client.get(f"/profile/versions/{frozen}")).json()["entries"][0]["text_en"] is None
+            for table, document in documents.items():
+                assert app.state.service.db.execute(f"SELECT document FROM {table}").fetchone()[0] == document
+            assert (await client.post(f"{record_url}/recompute")).json() == record
+            assert app.state.service.db.execute(
+                "SELECT applied_action FROM profile_proposals WHERE proposal_id=?", (edit.proposal_id,),
+            ).fetchone()[0] is None
 
     asyncio.run(run())
 

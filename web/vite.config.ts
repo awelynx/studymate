@@ -6,7 +6,7 @@ import react from "@vitejs/plugin-react";
 const target = process.env.STUDYMATE_SERVICE ?? "http://127.0.0.1:8710";
 const apiPaths = [
   "/events", "/sessions", "/feedback", "/probes", "/state", "/decisions", "/health", "/chat",
-  "/profile", "/records", "/dashboard", "/voice", "/openapi.json",
+  "/profile", "/records", "/dashboard", "/voice", "/interaction-mode", "/decision-model", "/openapi.json",
 ];
 
 export default defineConfig({
@@ -17,5 +17,6 @@ export default defineConfig({
     proxy: Object.fromEntries(apiPaths.map((path) => [path, { target, changeOrigin: false }])),
   },
   build: { outDir: "dist", emptyOutDir: true },
-  test: { environment: "node", include: ["src/**/*.test.ts", "src/**/*.test.tsx"] },
+  // The record view's layout test reads its stylesheet as text.
+  test: { environment: "node", include: ["src/**/*.test.ts", "src/**/*.test.tsx"], css: { include: [/record\.css/] } },
 });

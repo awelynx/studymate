@@ -272,7 +272,7 @@ class Voice:
         self.service = service
         self.settings = service.settings
         self.store = service.store
-        self.cache = configured_cache(self.settings)
+        self.cache = configured_cache(service.voice_profiles.settings)
         self.selftest_cache = VoiceCache(SELFTEST_VOICE, configured_cache(self.settings, "voicestudio").path / "selftest")
         self.required_texts = phrases(self.settings)
         self.source = self.vad = self.recognizer = None
@@ -298,14 +298,16 @@ class Voice:
             self.input_reason = "unsupported_platform"
             return
         try:
-            import sherpa_onnx
-
             if self.settings.voice_input == "mac":
                 import sounddevice
 
                 self.source = MacAudio(sounddevice)
             else:
+                if self.settings.voice_board_agc:
+                    import webrtcvad  # noqa: F401
+
                 self.source = BoardAudio(self.service)
+            import sherpa_onnx
         except (ImportError, OSError):
             self.input_reason = "missing_voice_dependencies"
             return
@@ -343,6 +345,8 @@ class Voice:
             reason = "loading"
         return VoiceHealth(
             dialogue=self.service.voice_dialogue.health(), wake=self.service.wake.health(),
+            conversation=self.service.voice_conversation.health(),
+            selection=self.service.voice_profiles.current,
             playback_enabled=self.settings.voice_enabled, cache_ready=ready == len(self.required_texts),
             clips_ready=ready, clips_required=len(self.required_texts), input=self.settings.voice_input,
             board_mic_connected=board.connected if board else None,
@@ -356,6 +360,7 @@ class Voice:
     def offer(self, decision_id, name, receipts):
         if (self.closing or self.settings.voice_input == "none" or not self.source or not self.recognizer
                 or self.permission() in ("denied", "restricted")
+                or self.service.voice_conversation.active is not None
                 or self.service.voice_dialogue.active is not None or self.service.agent.mode != "live" or self.task is not None
                 or not any(receipt.result == "ok" for receipt in receipts)
                 or not self.pending(decision_id)):
@@ -379,8 +384,8 @@ class Voice:
         if isinstance(self.source, BufferedAudio):
             await self.source.close()
 
-    def speech_detector(self):
-        return self.vad.detector() if isinstance(self.vad, Silero) else self.vad
+    def speech_detector(self, *, silence_ms=None):
+        return self.vad.detector(silence_ms=silence_ms) if isinstance(self.vad, Silero) else self.vad
 
     async def record(self, capture):
         ambient = (self.vad.detector(ambient=True)
@@ -428,10 +433,16 @@ class Voice:
             line = "OK" if intent == "accept" else "Later"
             params = DisplayParams(lines=[line]).model_dump()
             plans.append(Plan("display", params, line))
+        ventilation_accepted = name == "ventilate" and intent == "accept"
         if self.settings.voice_enabled:
-            key = "ventilate_accept" if name == "ventilate" and intent == "accept" else intent
-            text = REPLIES[key]
-            plans.append(Plan("voice", {"text": text, "volume": self.settings.voice_volume}, text))
+            if ventilation_accepted or intent == "wait":
+                text = self.service.voice_commands.phrase("accept" if ventilation_accepted else "decline")
+                plans.append(self.service.actions.voice(text))
+            else:
+                text = REPLIES[intent]
+                plans.append(Plan("voice", {"text": text, "volume": self.settings.voice_volume}, text))
+        if ventilation_accepted:
+            plans.append(Plan("display", {"expression": "happy", "hold_s": 1}, "happy"))
         if plans:
             await self.service.actions.run_group(uuid4().hex, plans, decision_id)
 
@@ -448,10 +459,15 @@ class Voice:
                 tokens, max_words=self.settings.voice_max_words,
                 short_reply_max_words=self.settings.voice_single_word_max_words,
             )
+            classifier = self.service.voice_commands.classifier
+            if intent == "unknown" and classifier.neighbors is not None:
+                recognized, _ = await classifier.classify(transcript)
+                intent = {"accept": "accept", "decline": "wait"}.get(recognized, "unknown")
         return Reply(transcript, len(tokens), intent, keywords, round((time.monotonic() - start) * 1000))
 
     async def selftest(self, volume):
         if (self.closing or self.task is not None or self.service.voice_dialogue.active is not None
+                or self.service.voice_conversation.active is not None
                 or self.service.session_id or self.service.actions.active_groups):
             raise ValueError("Voice selftest requires an idle service")
         if not self.source or not self.recognizer or self.permission() in ("denied", "restricted"):
@@ -487,7 +503,7 @@ class Voice:
         try:
             await asyncio.wait((recording, guard), return_when=asyncio.FIRST_COMPLETED)
             if capture.guard_done.is_set() and not recording.done():
-                plan = Plan("voice", {"text": text, "volume": volume}, text)
+                plan = Plan("voice", {"text": text, "volume": volume}, text, transform_voice=False)
                 result, error, _ = await self.service.actions.send(client, uuid4().hex, plan, voice_pcm=raw)
                 if result == "ok":
                     playback_ended = time.monotonic()

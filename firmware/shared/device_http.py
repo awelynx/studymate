@@ -30,6 +30,9 @@ class Device:
         self.wifi_reconnects = 0
         self.last_error = None
 
+    def clock_ms(self):
+        return self.uptime_ms + time.ticks_diff(time.ticks_ms(), self.last_tick)
+
     def wifi(self):
         now = time.ticks_ms()
         self.uptime_ms += time.ticks_diff(now, self.last_tick)

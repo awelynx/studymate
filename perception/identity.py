@@ -14,9 +14,9 @@ YUNET_PATH = (
     MODEL_DIR / "face_detection_yunet_2023mar.onnx"
 )
 
-SFACE_PATH = (
-    MODEL_DIR / "face_recognition_sface_2021dec.onnx"
-)
+SFACE_MODEL_NAME = "sface"
+SFACE_MODEL_VERSION = "2021dec"
+SFACE_PATH = MODEL_DIR / f"face_recognition_{SFACE_MODEL_NAME}_{SFACE_MODEL_VERSION}.onnx"
 
 
 class TargetVerifier:
@@ -69,27 +69,27 @@ class TargetVerifier:
 
         norm = np.linalg.norm(embedding)
 
-        if norm < 1e-8:
+        if not np.isfinite(norm) or norm < 1e-8:
             return None
 
         return embedding / norm
 
-    def enroll(self, frame, faces):
+    def enrollment_embedding(self, frame, faces):
         # Enrollment requires exactly one visible face.
         if len(faces) != 1:
             print("Enrollment requires one visible face.")
-            return False
+            return None
 
         face = faces[0]
 
         if min(face[2], face[3]) < 80:
             print("Move closer for enrollment.")
-            return False
+            return None
 
-        embedding = self.extract_embedding(
-            frame, face
-        )
+        return self.extract_embedding(frame, face)
 
+    def enroll(self, frame, faces):
+        embedding = self.enrollment_embedding(frame, faces)
         if embedding is None:
             return False
 
@@ -115,7 +115,8 @@ class TargetVerifier:
         return True
 
     def verify(self, frame, faces):
-        if not self.enrolled:
+        target = self.target_embedding
+        if target is None:
             return {
                 "status": "not_enrolled",
                 "target_bbox": None,
@@ -134,7 +135,7 @@ class TargetVerifier:
 
             similarity = float(
                 np.dot(
-                    self.target_embedding,
+                    target,
                     embedding,
                 )
             )
@@ -164,6 +165,10 @@ class TargetVerifier:
             ],
             "similarity": round(similarity, 4),
         }
+
+    def load_embedding(self, vector):
+        self.references.clear()
+        self.target_embedding = np.asarray(vector, dtype=np.float32)
 
     def clear(self):
         self.references.clear()

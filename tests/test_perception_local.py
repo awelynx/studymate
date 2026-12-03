@@ -292,6 +292,15 @@ def fake_tracker(tmp_path, monkeypatch, preview_module):
             self.enrolled = True
             return True
 
+        def enrollment_embedding(self, frame, faces):
+            events.append("enroll")
+            embedding = np.zeros(128, dtype=np.float32)
+            embedding[0] = 1
+            return embedding
+
+        def load_embedding(self, embedding):
+            self.enrolled = True
+
         def clear(self):
             events.append("clear")
             self.references.clear()
@@ -356,6 +365,7 @@ def fake_tracker(tmp_path, monkeypatch, preview_module):
     classifier = tracker.ActivityClassifier
     monkeypatch.setattr(tracker, "Camera", lambda **_: FakeCamera())
     monkeypatch.setattr(tracker, "TargetVerifier", FakeVerifier)
+    monkeypatch.setattr(tracker, "DEFAULT_ENROLLMENT_PATH", tmp_path / "enrollment.json")
     monkeypatch.setattr(tracker, "VisionDetector", lambda **_: pose_detector)
     monkeypatch.setattr(tracker, "ExpressionDetector", FakeExpression)
     monkeypatch.setattr(tracker, "ActivityClassifier", lambda: classifier(profile_path=profile))
@@ -392,7 +402,7 @@ def test_tracker_snapshot_is_consumed_by_agent_cli(fake_tracker, tmp_path, monke
     snapshot = tmp_path / "state.json"
     env_path = tmp_path / "unused.json"
     monkeypatch.setenv(STATE_PATH_ENV, str(env_path))
-    example_path = Path(__file__).resolve().parents[1] / "examples/muyun-perception-snapshot.json"
+    example_path = Path(__file__).resolve().parents[1] / "examples/camera-board-perception-snapshot.json"
     example = json.loads(example_path.read_text())
     source_fields = {
         "source_id": "camera:0", "source_kind": "camera", "calibration_source_mismatch": None, "calibration": "ready",

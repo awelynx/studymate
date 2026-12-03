@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import type { StreamEvent } from "../api/types";
-import { awaitingEnrollment, enrollMessage, hintParts, latestPerceptionEvent, perceptionView, type PerceptionStatus } from "./perception";
+import { enrollMessage, hintParts, latestPerceptionEvent, perceptionView, type PerceptionStatus } from "./perception";
 
 const base: PerceptionStatus = {
   managed: true, status: "running", reason: null, source_id: "camera:0", started_ms: 1, restarts: 0, last_exit_code: null, hint: "本机感知正在运行。",
@@ -63,22 +63,8 @@ describe("hintParts", () => {
 
 describe("enrollMessage", () => {
   it("reports queued, refused and failed enrolment", () => {
-    expect(enrollMessage({ reachable: true, ok: true, error: null }, null)).toEqual({ ok: true, text: "已登记，等待识别结果" });
-    expect(enrollMessage({ reachable: true, ok: false, error: "source_busy" }, null).text).toBe("登记失败：视频源正忙，稍后再试（source_busy）");
+    expect(enrollMessage({ reachable: true, ok: true, error: null }, null)).toEqual({ ok: true, text: "已提交登记，等待感知确认" });
+    expect(enrollMessage({ reachable: true, ok: false, error: "source_busy" }, null).text).toBe("登记失败：已有一次登记在进行，等它结束再试（source_busy）");
     expect(enrollMessage(null, "503")).toEqual({ ok: false, text: "登记请求失败：503" });
-  });
-});
-
-describe("awaitingEnrollment", () => {
-  const sent = { ok: true, action: "enroll", status: "needs_enrollment" };
-  it("waits while the state is still needs_enrollment and ends when the state moves on", () => {
-    expect(awaitingEnrollment(sent, "needs_enrollment")).toBe(true);
-    expect(awaitingEnrollment(sent, "running")).toBe(false);
-    expect(awaitingEnrollment(sent, "failed")).toBe(false);
-  });
-  it("does not wait after a failed request or for other actions", () => {
-    expect(awaitingEnrollment({ ...sent, ok: false }, "needs_enrollment")).toBe(false);
-    expect(awaitingEnrollment({ ...sent, action: "restart" }, "needs_enrollment")).toBe(false);
-    expect(awaitingEnrollment(null, "needs_enrollment")).toBe(false);
   });
 });

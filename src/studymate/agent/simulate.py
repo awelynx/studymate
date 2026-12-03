@@ -21,7 +21,7 @@ def sample_events():
         for offset in range(0, 23 * MINUTE, 10_000):
             if offset % MINUTE == 0:
                 co2 = 650 + offset // 1800 if scenario == "ventilate" else 680
-                yield event(ENV, offset, "jinglin", co2_ppm=co2, temperature_c=22.5,
+                yield event(ENV, offset, "environment_board", co2_ppm=co2, temperature_c=22.5,
                             humidity_pct=45, status="valid")
             if scenario == "silent" and 5 * MINUTE <= offset < 6 * MINUTE:
                 continue
@@ -31,5 +31,5 @@ def sample_events():
                 label = "natural_pause"
             else:
                 label = "paper_study"
-            yield event(PERSON, offset, "muyun", label=label, probs={label: 0.96}, quality=0.95)
+            yield event(PERSON, offset, "camera_board", label=label, probs={label: 0.96}, quality=0.95)
         yield event(SESSION, 23 * MINUTE, "sm", action="stop")

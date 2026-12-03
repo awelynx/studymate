@@ -2,37 +2,35 @@
 
 ## 硬件清单
 
-| 硬件 | 数量 | 用途与状态 |
+| 硬件 | 数量 | 用途 |
 | --- | --- | --- |
 | Adafruit Feather ESP32 V2 | 1 | 主板，采集环境数据，驱动屏幕、舵机和扬声器 |
-| OLED FeatherWing 128×32 | 1 | 显示环境读数与提醒，A/B/C 键预留 |
-| SCD4x 转接板 | 1 | 测 CO₂、温度和相对湿度。采购单标 SCD40，实物子型号待确认 |
-| Miuzei MS18 9 g 微型舵机 | 1 只接入 | 驱动玩偶举手，空载测试通过 |
-| MAX98357A I²S 功放 + 4 Ω 喇叭 | 各 1 | 播放提示音和语音，试播通过 |
+| OLED FeatherWing 128×32 | 1 | 显示环境读数、表情与提醒 |
+| SCD4x 转接板 | 1 | 测量 CO₂、温度和相对湿度 |
+| Miuzei MS18 9 g 微型舵机 | 1 | 执行举手动作 |
+| MAX98357A I²S 功放 + 4 Ω 喇叭 | 各 1 | 播放提示音和语音 |
 | Seeed XIAO ESP32-S3 Sense | 1 套 | 扩展板自带 OV3660 摄像头、PDM 麦克风和 microSD 卡槽 |
 | 面包板、杜邦线、USB 数据线、外置稳压 5 V 电源 | 按台架布置 | 分线、两块板供电与调试、舵机和功放供电 |
-| 独立软掌开关 | 预留 1 个输入 | 反馈入口，接线和验证待做 |
+| ADXL345 加速度计 | 1 | 测量三轴加速度并检测拍打 |
 
 ## 逐引脚接线
 
 | 模块 | 模块端或线色 | 接到 | 备注 |
 | --- | --- | --- | --- |
-| OLED、SCD4x | 两块模块的 `SCL` | Feather `SCL` / GPIO20 | 并接，共用 100 kHz I²C |
-| OLED、SCD4x | 两块模块的 `SDA` | Feather `SDA` / GPIO22 | OLED `0x3C`，SCD4x `0x62` |
-| OLED、SCD4x | OLED `3V`、SCD4x `VDD` | Feather `3V` | 当前实测转接板用 3.3 V |
-| OLED、SCD4x | 两块模块的 `GND` | Feather `GND` | 两块模块与主板共地 |
+| OLED、SCD4x、ADXL345 | 各模块的 `SCL` | Feather `SCL` / GPIO20 | 并接，共用 100 kHz I²C |
+| OLED、SCD4x、ADXL345 | 各模块的 `SDA` | Feather `SDA` / GPIO22 | OLED `0x3C`，SCD4x `0x62`，ADXL345 `0x53` |
+| OLED、SCD4x、ADXL345 | OLED `3V`、SCD4x `VDD`、ADXL345 `VCC` | Feather `3V` | 3.3 V 供电 |
+| OLED、SCD4x、ADXL345 | 各模块的 `GND` | Feather `GND` | 各模块与主板共地 |
 | MS18 舵机 | 橙黄 `Signal` | Feather `A5` / GPIO4 | 50 Hz PWM |
 | MS18 舵机 | 红 `V+`、深棕 `GND` | 外置 5 V 正极、电源负极 | 电源负极连 Feather `GND` |
 | MAX98357A | 蓝 `BCL` / `BCLK` | Feather `A1` / GPIO25 | 位时钟 |
 | MAX98357A | 绿 `LRC` / `LRCLK` | Feather `MO` / GPIO19 | 左右声道时钟 |
-| MAX98357A | 黄 `DIN` | Feather `MI` / GPIO21 | 当前固件将 GPIO21 配置为数据输出 |
+| MAX98357A | 黄 `DIN` | Feather `MI` / GPIO21 | I²S 数据输出 |
 | MAX98357A | 红 `V` / `VIN`、黑 `G` / `GND` | 外置 5 V 正极、电源负极 | 电源负极连 Feather `GND` |
 | 喇叭 | 两根扬声器线 | 功放 `SPK+`、`SPK−` | 两根线都接功放输出，均保持浮地 |
 | XIAO 摄像头和麦克风 | Sense 扩展板连接器 | XIAO 板对板连接器 | 扩展板内部走线。PDM 时钟 GPIO42、数据 GPIO41 |
-| OLED A/B/C 键 | `A`、`B`、`C` | Feather GPIO15、32、14 | 四线接法只连接显示。按键预留 |
-| 独立软掌开关 | 开关两端 | Feather `D33` / GPIO33 与 `GND` | 预留，内部上拉，按下为低电平 |
 
-两块板各自用 USB 供电。舵机和功放用外置稳压 5 V，外置电源与 Feather 共地，正极分开。换线前先断开 USB 和外置电源。Feather 已用 6 个信号 GPIO，加上预留的三个 OLED 按键和一个软掌输入，总计 10 个。课程 ADXL345 的旧接法占用 GPIO19、21、33，接回前需重新分配。[固件部署与主板动作](../firmware/README.md#主板动作) · [XIAO 摄像头和麦克风](../firmware/camera/README.md#http-与-usb)
+两块板各自用 USB 供电。舵机和功放用外置稳压 5 V，外置电源与 Feather 共地，正极分开。换线前先断开 USB 和外置电源。ADXL345 与 OLED 和 SCD4x 共用 I²C，地址选择端接低电平以使用 `0x53`。[固件部署与主板动作](../firmware/README.md#主板动作) · [XIAO 摄像头和麦克风](../firmware/camera/README.md#http-与-usb)
 
 ## 设备联网、发现与鉴权
 

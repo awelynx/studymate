@@ -43,6 +43,7 @@ class PolicySettings:
     accept_ratio_weight: float
     accept_rejection_weight: float
     score_threshold: float
+    repeated_rejection_cooldown_seconds: float = 900
 
 
 @dataclass(frozen=True)
@@ -74,25 +75,29 @@ class Config:
 def load_config(path: str | Path | None = None) -> Config:
     data = tomllib.loads(files(__package__).joinpath("default.toml").read_text())
     if path is not None:
-        override = tomllib.loads(Path(path).read_text())
-        for key, value in override.items():
-            if key not in data:
-                raise ValueError(f"unknown configuration section: {key}")
-            if key in ("version", "labels"):
-                data[key] = value
-            elif key == "perception_sources":
-                sources = data[key]
-                if not isinstance(value, dict) or value.keys() - sources.keys():
-                    raise ValueError("invalid perception source")
-                for source, settings in value.items():
-                    if not isinstance(settings, dict) or settings.keys() - sources[source].keys():
-                        raise ValueError(f"invalid perception configuration for {source}")
-                    sources[source].update(settings)
-            else:
-                if not isinstance(value, dict) or value.keys() - data[key].keys():
-                    raise ValueError(f"invalid configuration section: {key}")
-                data[key].update(value)
+        return override_config(parse_config(data), tomllib.loads(Path(path).read_text()))
+    return parse_config(data)
 
+
+def override_config(base: Config, override: dict) -> Config:
+    data = json.loads(base.payload)
+    for key, value in override.items():
+        if key not in data:
+            raise ValueError(f"unknown configuration section: {key}")
+        if key in ("version", "labels"):
+            data[key] = value
+        elif key == "perception_sources":
+            sources = data[key]
+            if not isinstance(value, dict) or value.keys() - sources.keys():
+                raise ValueError("invalid perception source")
+            for source, settings in value.items():
+                if not isinstance(settings, dict) or settings.keys() - sources[source].keys():
+                    raise ValueError(f"invalid perception configuration for {source}")
+                sources[source].update(settings)
+        else:
+            if not isinstance(value, dict) or value.keys() - data[key].keys():
+                raise ValueError(f"invalid configuration section: {key}")
+            data[key].update(value)
     return parse_config(data)
 
 

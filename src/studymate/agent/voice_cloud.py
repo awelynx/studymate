@@ -41,13 +41,15 @@ TOOLS = [
 ]
 
 
-def context_instructions(db):
+def context_instructions(db, *, include_recent=True):
     base = SYSTEM.strip() + (
         "\nUse StudyMate functions when a request depends on current study records or asks you to start or end a session. "
         "Call needed functions before speaking. Do not speak a preamble before calling a function. "
         "For how long the student has been studying in this session, say the duration from session_elapsed_text. "
         "Use continuous_study_text if asked for continuous study time. Keep the minutes and seconds as returned."
     )
+    if not include_recent:
+        return base
     recent = []
     rows = db.execute(
         "SELECT user_message,reply FROM chat_turns WHERE status!='running' ORDER BY turn_id DESC LIMIT 6",
@@ -221,6 +223,9 @@ class CloudDialogue:
             if not transcript:
                 return None
             self.record_transcript(turn, transcript)
+            if reply := await self.service.voice_commands.reply(transcript, self.dialogue.intent_state):
+                await self.dialogue.speak_intent(turn, reply)
+                return transcript, " ".join(turn.spoken)
         if not self.pool or not self.pool.connected:
             self.dialogue.mark(turn, "connecting_ms", "connecting")
         try:
@@ -249,9 +254,10 @@ class CloudDialogue:
                     await connection.submit_text(transcript)
                 self.dialogue.mark(turn, "submitted_ms", "submitted")
                 filler = asyncio.create_task(self.delayed_filler(turn, audio_started))
+                effect = self.service.voice_effect
                 reply = await self.reply(connection, turn, meter, first_audio)
                 self.dialogue.mark(turn, "response_audio_done_ms", "response_audio_done")
-                playback = asyncio.create_task(self.play_reply(turn, filler, reply))
+                playback = asyncio.create_task(self.play_reply(turn, filler, reply, effect))
                 while not meter.transcribed:
                     meter.observe(await connection.receive())
             if self.audio_input and not meter.transcript:
@@ -313,11 +319,11 @@ class CloudDialogue:
                 with suppress(Exception):
                     await dialogue.speak(turn, text, pcm, "filler")
 
-    async def play_reply(self, turn, filler, reply):
+    async def play_reply(self, turn, filler, reply, effect):
         converted = await resample(reply.audio, RATE, 16_000, 2)
         await filler
         for index, text in enumerate(reply.segment_texts(len(converted), MAX_BYTES)):
             start = index * MAX_BYTES
-            await self.dialogue.speak(turn, text, converted[start:start + MAX_BYTES], "answer")
+            await self.dialogue.speak(turn, text, converted[start:start + MAX_BYTES], "answer", effect=effect)
         if reply.transcript:
             turn.spoken.append(reply.transcript)

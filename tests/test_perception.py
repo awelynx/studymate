@@ -12,7 +12,7 @@ from studymate.agent.jsonl import Follower, PerceptionFile
 from studymate.agent.runtime import Agent
 from studymate.agent.storage import Store, encode
 
-EXAMPLE = json.loads((Path(__file__).parents[1] / "examples/muyun-perception-snapshot.json").read_text())
+EXAMPLE = json.loads((Path(__file__).parents[1] / "examples/camera-board-perception-snapshot.json").read_text())
 
 
 def sample(at_ms=0, **updates):
@@ -163,7 +163,7 @@ def test_source_switch_can_restore_local_stabilization(tmp_path):
 
 def test_mixed_jsonl_uses_separate_label_tables_and_preserves_person_signal(tmp_path):
     legacy = {
-        "type": PERSON, "source": "muyun", "label": "paper_study", "quality": 1.0,
+        "type": PERSON, "source": "camera_board", "label": "paper_study", "quality": 1.0,
         "data_origin": "simulated", "ts_ms": 0, "event_id": "person-0",
     }
     second = {**legacy, "ts_ms": 5_000, "event_id": "person-1"}

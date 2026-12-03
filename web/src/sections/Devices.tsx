@@ -7,19 +7,16 @@ import {
   isStale, rowState, rssiLevel, signalAge, signalsOf, type Device, type Signal, type SignalFilter,
   type CameraTelemetry,
 } from "../lib/devices";
-import { calibrationOf, perceptionView } from "../lib/perception";
 import { voiceHealthView } from "../lib/voice";
 import { dialogueHealth, spendLevel, formatCloudAmount, wakeHealth, wakeReasonText } from "../lib/voiceDialogue";
-import { clearFocus, hrefFor, sharedValue, useShared } from "../lib/route";
+import { clearFocus, focusElementId, hrefFor, sharedValue, useShared } from "../lib/route";
 import { duration, fullTime } from "../lib/time";
-import { EnvironmentChart, EnvironmentSourceLine, WindowSwitch, useEnvironmentSource } from "./Sensors";
-import { CalibrationMark, Hint, TONE_DOT } from "./Perception";
-import { ActionLog, ManualTrigger, OutcomeText } from "./Actions";
+import { ManualTrigger, OutcomeText } from "./Actions";
 import { OUTCOME_LABELS, actuatorParts, type ActionState, type Outcome } from "../lib/actions";
 
 const FLASH_MS = 1600;
 
-/** Filters survive a page switch, like the rest of the page state. */
+/** Device filter of the signal table, set from a card title too. */
 const filterStore = sharedValue<SignalFilter>({ device: null, abnormal: false });
 
 export const deviceCardId = (id: string) => `device-${id}`;
@@ -27,13 +24,15 @@ export const signalRowId = (key: string) => `signal-${key.replace(/[^a-zA-Z0-9_-
 
 const prefersReducedMotion = () => window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 
-/** Scrolls to the card or row named by the URL and highlights it once. */
-function useFocusTarget(focus: string | null, ready: boolean, setFilter: (filter: SignalFilter) => void) {
+/** Scrolls to the block, card or row named by the URL and highlights it once. Lives at the page level. */
+export function useFocusTarget(focus: string | null, devicesReady: boolean) {
+  const [, setFilter] = useShared(filterStore);
   useEffect(() => {
-    if (!focus || !ready) return;
-    const [kind, ...rest] = focus.split(":");
-    const target = rest.join(":");
-    const id = kind === "device" ? deviceCardId(target) : kind === "signal" ? signalRowId(target) : null;
+    if (!focus) return;
+    const kind = focus.split(":")[0];
+    // Cards and rows exist once the devices have loaded; a block is always there.
+    if ((kind === "device" || kind === "signal") && !devicesReady) return;
+    const id = focusElementId(focus);
     // A filtered-out row cannot be shown: drop the filters first, then look again on the next frame.
     if (kind === "signal") setFilter({ device: null, abnormal: false });
     clearFocus();
@@ -43,37 +42,43 @@ function useFocusTarget(focus: string | null, ready: boolean, setFilter: (filter
       const element = document.getElementById(id);
       if (!element) return;
       const reduce = prefersReducedMotion();
-      element.scrollIntoView({ block: "center", behavior: reduce ? "auto" : "smooth" });
+      element.scrollIntoView({ block: kind === "section" ? "start" : "center", behavior: reduce ? "auto" : "smooth" });
+      if (!element.hasAttribute("tabindex")) element.setAttribute("tabindex", "-1");
       element.focus({ preventScroll: true });
       element.classList.remove("flash");
       void element.offsetWidth;
       element.classList.add("flash");
       window.setTimeout(() => element.classList.remove("flash"), FLASH_MS);
     });
-  }, [focus, ready, setFilter]);
+  }, [focus, devicesReady, setFilter]);
 }
 
-export function DevicesPage({ focus }: { focus: string | null }) {
-  const { devices, connection, refreshDevices, actions, refreshActions } = useStore();
-  const now = useNow(1000);
-  // device_status is only sent when a device's state changes; readings and sample times move between changes, so the
-  // open page reads the endpoint again. Answers older than an applied event are dropped per device (as_of_seq).
-  // The only polling: every 5 s while this page is open (after a failure too); every 30 s while the endpoint is 404.
+/**
+ * Devices are read again while the page is open: device_status is only sent when a device's state changes, so
+ * readings and sample times move between changes. Answers older than an applied event are dropped per device
+ * (as_of_seq). Every 5 s (after a failure too); every 30 s while the endpoint is 404. Actions come with the stream;
+ * their endpoint is only read again while it is missing (30 s) or failing (5 s).
+ */
+export function useDevicePolling() {
+  const { devices, refreshDevices, actions, refreshActions } = useStore();
   const pollMs = devicesPollMs(devices.phase);
   useEffect(() => {
     const timer = window.setInterval(() => { void refreshDevices(); }, pollMs);
     return () => window.clearInterval(timer);
   }, [refreshDevices, pollMs]);
-  // Actions come with the stream; the endpoint is only read again while it is missing (30 s) or failing (5 s).
   useEffect(() => {
     if (actions.phase === "ready" || actions.phase === "loading") return;
     const timer = window.setInterval(() => { void refreshActions(); }, devicesPollMs(actions.phase));
     return () => window.clearInterval(timer);
   }, [refreshActions, actions.phase]);
+}
+
+/** 「连接和设备」: one card per device, at the top of the page. A card's title filters the signal table. */
+export function DeviceOverview() {
+  const { devices, connection } = useStore();
+  const now = useNow(1000);
   const [filter, setFilter] = useShared(filterStore);
   const list = useMemo(() => devicesOf(devices.state), [devices.state]);
-  const signals = useMemo(() => signalsOf(devices.state), [devices.state]);
-  useFocusTarget(focus, devices.loaded, setFilter);
   const toggleDevice = (id: string) => setFilter({ ...filter, device: filter.device === id ? null : id });
   const disconnected = connection.status !== "open";
 
@@ -84,7 +89,7 @@ export function DevicesPage({ focus }: { focus: string | null }) {
       body = (
         <div className="devices-empty" role="status">
           <strong>服务还没有提供设备接口</strong>
-          <span>GET <code className="mono">/dashboard/devices</code> 返回 404。这一页打开时每 30 秒检查一次，服务加上设备接口后自动显示。</span>
+          <span>GET <code className="mono">/dashboard/devices</code> 返回 404。每 30 秒检查一次，服务加上设备接口后自动显示。</span>
         </div>
       );
     } else {
@@ -92,61 +97,59 @@ export function DevicesPage({ focus }: { focus: string | null }) {
         <div className="devices-empty bad" role="alert">
           <strong>{devices.phase === "unavailable" ? "设备接口暂时不可用" : "读取设备失败"}</strong>
           <span className="mono-soft">{devices.error}</span>
-          <span className="muted">这一页打开时每 5 秒重试一次。</span>
+          <span className="muted">每 5 秒重试一次。</span>
         </div>
       );
     }
   } else {
     body = (
-      <>
-        <div className="device-cards">
-          {list.map((device) => (
-            <DeviceCard key={device.id} device={device} signals={signals.filter((s) => s.deviceId === device.id)} now={now}
-              selected={filter.device === device.id} onToggle={() => toggleDevice(device.id)} />
-          ))}
-          {list.length === 0 && <Empty>服务没有列出任何设备。</Empty>}
-        </div>
-        <SignalTable devices={list} signals={signals} filter={filter} setFilter={setFilter} now={now} actionState={actions.state} />
-      </>
+      <div className="device-cards">
+        {list.map((device) => (
+          <DeviceCard key={device.id} device={device} now={now}
+            selected={filter.device === device.id} onToggle={() => toggleDevice(device.id)} />
+        ))}
+        {list.length === 0 && <Empty>服务没有列出任何设备。</Empty>}
+      </div>
     );
   }
 
   return (
-    <div className="devices-page">
+    <section className="devices-block" id="devices" aria-labelledby="devices-title">
+      <h2 id="devices-title" className="block-title">连接和设备</h2>
       {devices.loaded && (disconnected || devices.phase !== "ready") && (
         <div className="devices-banner" role="status">
           {disconnected ? "实时连接已断开" : devices.phase === "missing" ? "设备接口返回 404" : `最近一次读取设备失败：${devices.error}`}
           ，下面是 {devices.updatedAt ? <Time ms={devices.updatedAt} now={now} /> : "上次"} 的结果。数据龄继续计时，超过阈值会标为「过期」。
         </div>
       )}
-      <div className="devices-grid">
-        <div className="devices-main">
-          {body}
-          <ManualTrigger main={list.find((device) => device.id === "main")} signals={signals} devicesLoaded={devices.loaded}
-            devicesPhase={devices.phase} devicesUpdatedAt={devices.updatedAt} />
-          <ActionLog />
-        </div>
-        <Panel title="环境趋势" id="device-trends" className="device-trends"
-          actions={<><EnvOrigin /><WindowSwitch /></>}>
-          <TrendSource />
-          <EnvironmentChart />
-        </Panel>
-      </div>
-    </div>
+      {body}
+    </section>
   );
 }
 
-/** Same marking as the home page: a 「模拟」 badge in the panel head when environment data is simulated. */
-function TrendSource() {
-  return <EnvironmentSourceLine source={useEnvironmentSource()} />;
+/** 「信号总表」 in the lower part of the page, with the service's per-source view folded under it. */
+export function SignalsPanel({ sourceTable }: { sourceTable: ReactNode }) {
+  const { devices, actions } = useStore();
+  const now = useNow(1000);
+  const [filter, setFilter] = useShared(filterStore);
+  const list = useMemo(() => devicesOf(devices.state), [devices.state]);
+  const signals = useMemo(() => signalsOf(devices.state), [devices.state]);
+  if (!devices.loaded) return null;
+  return (
+    <SignalTable devices={list} signals={signals} filter={filter} setFilter={setFilter} now={now} actionState={actions.state}
+      extra={sourceTable} />
+  );
 }
 
-function EnvOrigin() {
-  const { health } = useStore();
-  const source = useEnvironmentSource();
-  const slot = health.value?.slots.environment;
-  const simulated = source.origin === "simulated" || (!source.device && (slot?.source === "simulated" || slot?.data_origin === "simulated"));
-  return simulated ? <SimBadge title="环境读数来自本机模拟" /> : null;
+/** The main board and the signals the manual control block needs. */
+export function ManualControl() {
+  const { devices } = useStore();
+  const list = useMemo(() => devicesOf(devices.state), [devices.state]);
+  const signals = useMemo(() => signalsOf(devices.state), [devices.state]);
+  return (
+    <ManualTrigger main={list.find((device) => device.id === "main")} signals={signals} devicesLoaded={devices.loaded}
+      devicesPhase={devices.phase} devicesUpdatedAt={devices.updatedAt} />
+  );
 }
 
 // ---------------------------------------------------------------------------------------------------------------
@@ -235,64 +238,6 @@ function valueText(signal: Signal, value: number | null): string | null {
   return `${value.toFixed(signal.digits)}${signal.unit ? ` ${signal.unit}` : ""}`;
 }
 
-/** The card's reading line: current values, or 「离线，无数据」 with the last values in small print. */
-function CardReadings({ device, signals, now }: { device: Device; signals: Signal[]; now: number }) {
-  // The board's outputs are listed in the signal table and the action log, not among the readings.
-  const live = signals.filter((signal) => !signal.placeholder && !signal.actuator);
-  if (!live.length) return null;
-  if (device.status !== "online") {
-    const last = live.filter((signal) => signal.lastValue !== null);
-    return (
-      <div className="device-readings off">
-        <span className={device.status === "offline" ? "text-bad" : "muted"}>{device.status === "offline" ? "离线，无数据" : "没有数据"}</span>
-        {last.length > 0 && (
-          <span className="small muted">
-            上次：{last.map((signal) => `${signal.name} ${valueText(signal, signal.lastValue)}`).join("，")}
-            {last[0].lastTsMs !== null && <>，<Time ms={last[0].lastTsMs} now={now} /></>}
-          </span>
-        )}
-      </div>
-    );
-  }
-  return (
-    <div className="device-readings">
-      {live.map((signal) => (
-        <span key={signal.key} className="device-reading">
-          <span className="muted">{signal.name}</span>{" "}
-          <span className={`num${signal.status === "idle" ? " muted" : isStale(signal, now) ? " text-warn" : ""}`}
-            title={signal.status === "idle" ? SIGNAL_STATUS.idle.label : undefined}>
-            {valueText(signal, signal.value) ?? signal.summary ?? "—"}
-          </span>
-        </span>
-      ))}
-    </div>
-  );
-}
-
-/** Managed perception on the 「本机」 card, with the home page's labels; actions stay on the home page. */
-function LocalPerception() {
-  const { perception, snapshot } = useStore();
-  const status = perception.value;
-  if (!status) {
-    return perception.error
-      ? <Row label="感知程序"><span className="text-bad" title={perception.error}>状态未知</span></Row>
-      : <Row label="感知程序"><Missing /></Row>;
-  }
-  const view = perceptionView(status);
-  return (
-    <>
-      <Row label="感知程序">
-        <span className={`tone-${view.tone}`}><span className={`dot ${TONE_DOT[view.tone]}`} aria-hidden /> {view.label}</span>
-        <CalibrationMark calibration={calibrationOf(status, (snapshot.value?.state?.perception ?? null) as Record<string, unknown> | null)} />
-        {status.restarts > 0 && <span className="small muted"> · 重启 <span className="num">{status.restarts}</span> 次</span>}
-        {perception.error && <span className="small text-bad">（未更新）</span>}
-        {" "}<a href={hrefFor("home")} className="small">到监控页处理</a>
-      </Row>
-      {view.needsAction && status.hint && <div className="device-hint"><Hint text={status.hint} /></div>}
-    </>
-  );
-}
-
 /** Spoken reminders and input on this computer, from GET /health `voice`: four rows, or one line when off. */
 function VoiceSection() {
   const { health } = useStore();
@@ -351,10 +296,6 @@ function CameraRows({ camera, dim }: { camera: CameraTelemetry; dim: boolean }) 
   const value = (v: number | string | null, unit = "") => (v === null ? <Missing /> : <span className="num">{v}{unit}</span>);
   return (
     <>
-      <Row label="板载麦克风" dim={dim}>
-        {camera.micOk === null ? <Missing /> : <span className={camera.micOk ? undefined : "text-bad"}>
-          <span className={`dot ${camera.micOk ? "dot-ok" : "dot-bad"}`} aria-hidden /> {camera.micOk ? "正常" : "异常"}</span>}
-      </Row>
       <Row label="麦克风连接" dim={dim}>{yesNo(camera.micHasListener, "有收音连接", "无")}</Row>
       <Row label="采样率" dim={dim}>{value(camera.micSampleRate, " Hz")}</Row>
       <Row label="已送出音频" dim={dim}>
@@ -369,13 +310,14 @@ function CameraRows({ camera, dim }: { camera: CameraTelemetry; dim: boolean }) 
   );
 }
 
-function DeviceCard({ device, signals, now, selected, onToggle }: {
-  device: Device; signals: Signal[]; now: number; selected: boolean; onToggle: () => void;
+function DeviceCard({ device, now, selected, onToggle }: {
+  device: Device; now: number; selected: boolean; onToggle: () => void;
 }) {
   const offline = device.status === "offline";
   const board = !device.host;
   // Board-only rows are left out for this computer when it has nothing to show in them.
   const show = (value: unknown) => board || value !== null;
+  const hasMore = [device.address, device.firmware, device.uptimeS, device.freeHeapBytes, device.wifiReconnects].some(show) || !!device.camera;
   const onClick = (event: MouseEvent<HTMLElement>) => {
     const target = event.target as HTMLElement;
     if (target.closest("a, button, summary, input, .selectable")) return;
@@ -401,7 +343,6 @@ function DeviceCard({ device, signals, now, selected, onToggle }: {
         </>
       ) : (
         <>
-          <CardReadings device={device} signals={signals} now={now} />
           <dl className="kv compact device-kv">
             <Row label="最后连上">
               {device.lastSeenMs !== null ? <Time ms={device.lastSeenMs} now={now} relative />
@@ -410,25 +351,40 @@ function DeviceCard({ device, signals, now, selected, onToggle }: {
             <Row label="连续失败"><Count value={device.failures} /></Row>
             <Row label="最近错误"><ErrorText text={device.lastError} at={device.lastErrorMs} now={now}
               current={device.status !== "online" || (device.failures ?? 0) > 0} /></Row>
-            {show(device.address) && (
-              <Row label="地址">{device.address ? <code className="mono selectable">{device.address}</code> : <Missing />}</Row>
-            )}
-            {show(device.firmware) && <Row label="固件" dim={offline}>{device.firmware ? <code className="mono">{device.firmware}</code> : <Missing />}</Row>}
-            {show(device.uptimeS) && (
-              <Row label="运行时长" dim={offline}>
-                {device.uptimeS !== null ? <span className="num" title={`${device.uptimeS} 秒`}>{duration(device.uptimeS * 1000)}</span> : <Missing />}
-              </Row>
-            )}
             {show(device.rssiDbm) && <Row label="Wi-Fi 信号" dim={offline}><Rssi dbm={device.rssiDbm} /></Row>}
-            {show(device.freeHeapBytes) && (
-              <Row label="空闲内存" dim={offline}>
-                {device.freeHeapBytes !== null ? <span className="num" title={`${device.freeHeapBytes} 字节`}>{formatBytes(device.freeHeapBytes)}</span> : <Missing />}
+            {device.camera && (
+              <Row label="板载麦克风" dim={offline}>
+                {device.camera.micOk === null ? <Missing /> : <span className={device.camera.micOk ? undefined : "text-bad"}>
+                  <span className={`dot ${device.camera.micOk ? "dot-ok" : "dot-bad"}`} aria-hidden /> {device.camera.micOk ? "正常" : "异常"}</span>}
               </Row>
             )}
-            {show(device.wifiReconnects) && <Row label="Wi-Fi 重连" dim={offline}><Count value={device.wifiReconnects} /></Row>}
-            {device.camera && <CameraRows camera={device.camera} dim={offline} />}
-            {device.host && <LocalPerception />}
+            {device.host && (
+              <Row label="感知程序"><a href={hrefFor("section:perception")}>见「视频和感知」</a></Row>
+            )}
           </dl>
+          {hasMore && (
+            <details className="device-more">
+              <summary>板子明细</summary>
+              <dl className="kv compact device-kv">
+                {show(device.address) && (
+                  <Row label="地址">{device.address ? <code className="mono selectable">{device.address}</code> : <Missing />}</Row>
+                )}
+                {show(device.firmware) && <Row label="固件" dim={offline}>{device.firmware ? <code className="mono">{device.firmware}</code> : <Missing />}</Row>}
+                {show(device.uptimeS) && (
+                  <Row label="运行时长" dim={offline}>
+                    {device.uptimeS !== null ? <span className="num" title={`${device.uptimeS} 秒`}>{duration(device.uptimeS * 1000)}</span> : <Missing />}
+                  </Row>
+                )}
+                {show(device.freeHeapBytes) && (
+                  <Row label="空闲内存" dim={offline}>
+                    {device.freeHeapBytes !== null ? <span className="num" title={`${device.freeHeapBytes} 字节`}>{formatBytes(device.freeHeapBytes)}</span> : <Missing />}
+                  </Row>
+                )}
+                {show(device.wifiReconnects) && <Row label="Wi-Fi 重连" dim={offline}><Count value={device.wifiReconnects} /></Row>}
+                {device.camera && <CameraRows camera={device.camera} dim={offline} />}
+              </dl>
+            </details>
+          )}
           {device.host && <VoiceSection />}
           {device.status !== "online" && device.hint && <p className="device-note small">{device.hint}</p>}
         </>
@@ -536,8 +492,9 @@ function AgeCell({ signal, now }: { signal: Signal; now: number }) {
   );
 }
 
-function SignalTable({ devices, signals, filter, setFilter, now, actionState }: {
+function SignalTable({ devices, signals, filter, setFilter, now, actionState, extra }: {
   devices: Device[]; signals: Signal[]; filter: SignalFilter; setFilter: (filter: SignalFilter) => void; now: number; actionState: ActionState;
+  extra?: ReactNode;
 }) {
   const [open, setOpen] = useState<Set<string>>(() => new Set());
   const byId = new Map(devices.map((device) => [device.id, device]));
@@ -621,6 +578,7 @@ function SignalTable({ devices, signals, filter, setFilter, now, actionState }: 
         显示 <span className="num">{rows.length}</span> / <span className="num">{signals.length}</span> 行。点一行或按 Enter 展开原始数据。
         {filter.device && <> <button type="button" className="link-button" onClick={() => setFilter({ ...filter, device: null })}>取消设备筛选</button></>}
       </div>
+      {extra}
     </Panel>
   );
 }

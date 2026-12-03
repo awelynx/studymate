@@ -12,6 +12,14 @@ QUESTIONS = (
     ("精力怎么样？", ENERGIES),
     ("刚才适合被提醒吗？", SUITABILITIES),
 )
+REPORTS_EN = (
+    {
+        "studying": "studying", "unrelated": "unrelated thoughts", "distracted": "external distraction",
+        "resting": "resting/away", "uncertain": "activity unclear",
+    },
+    {"good": "good energy", "low": "low energy"},
+    {"yes": "suitable timing", "no": "unsuitable timing", "unclear": "timing unclear"},
+)
 
 
 def probe_answers(probe):
@@ -20,3 +28,11 @@ def probe_answers(probe):
         if (answer := options.get(getattr(probe, field))) is not None:
             answers.append({"question": question, "answer": answer})
     return answers
+
+
+def probe_report_en(probe) -> str:
+    return ", ".join(
+        answer
+        for field, options in zip(("activity", "energy", "suitability"), REPORTS_EN, strict=True)
+        if (answer := options.get(getattr(probe, field))) is not None
+    )

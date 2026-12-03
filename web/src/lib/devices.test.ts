@@ -264,12 +264,11 @@ describe("small helpers", () => {
   });
 
   it("hash routes", () => {
-    expect(parseHash("")).toEqual({ page: "home", focus: null });
-    expect(parseHash("#/")).toEqual({ page: "home", focus: null });
-    expect(parseHash("#/devices")).toEqual({ page: "devices", focus: null });
-    expect(parseHash("#/devices/?focus=device%3Amain")).toEqual({ page: "devices", focus: "device:main" });
-    expect(parseHash("#/?focus=x")).toEqual({ page: "home", focus: null });
-    expect(parseHash(hrefFor("devices", "signal:main/co2_ppm")).focus).toBe("signal:main/co2_ppm");
+    expect(parseHash("")).toEqual({ focus: null });
+    expect(parseHash("#/")).toEqual({ focus: null });
+    expect(parseHash("#/?focus=device%3Amain")).toEqual({ focus: "device:main" });
+    expect(parseHash(hrefFor("signal:main/co2_ppm")).focus).toBe("signal:main/co2_ppm");
+    expect(hrefFor()).toBe("#/");
   });
 });
 

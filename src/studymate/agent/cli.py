@@ -69,7 +69,7 @@ def parser() -> argparse.ArgumentParser:
     voice_commands = voice.add_subparsers(dest="voice_action", required=True)
     voice_build = voice_commands.add_parser("build")
     voice_build.add_argument("--service-config", type=Path)
-    voice_build.add_argument("--provider", choices=("voicestudio", "openai"))
+    voice_build.add_argument("--provider", choices=("voicestudio", "openai", "kokoro"))
     voice_test = voice_commands.add_parser("selftest", help="play two audible test clips and measure local recognition")
     voice_test.add_argument("--volume", type=float, default=0.15)
     voice_test.add_argument("--service-config", type=Path)
@@ -89,12 +89,20 @@ def parser() -> argparse.ArgumentParser:
     recompute = commands.add_parser("recompute", help="recompute a session record from stored events")
     recompute.add_argument("session_id")
     rebuild = commands.add_parser("rebuild-profile", help="rebuild the profile from remaining evidence")
-    train = commands.add_parser("model").add_subparsers(dest="model_action", required=True).add_parser("train")
+    perception = commands.add_parser("perception", help="manage the local perception enrollment")
+    clear_enrollment = perception.add_subparsers(dest="perception_action", required=True).add_parser(
+        "clear", help="clear the saved enrollment through the running service",
+    )
+    model_commands = commands.add_parser("model").add_subparsers(dest="model_action", required=True)
+    train = model_commands.add_parser("train")
     train.add_argument("--data", type=Path, default=Path("data/vignettes-v2"))
     train.add_argument("--selection", type=Path, default=Path("experiments/route-compare-v2/results/selection.json"))
     train.add_argument("--output", type=Path, default=DEFAULT_MODEL_DIR)
     train.add_argument("--version", default=MODEL_VERSION, help=f"version for the trained model (default: {MODEL_VERSION})")
-    for command in (serve, chat, export, recompute, rebuild):
+    rollback = model_commands.add_parser("rollback", help="activate an existing version through the running service")
+    rollback.add_argument("version")
+    rollback.add_argument("--port", type=int, required=True)
+    for command in (serve, chat, export, recompute, rebuild, clear_enrollment):
         command.add_argument("--port", type=int)
         command.add_argument("--service-config", type=Path)
     return root
@@ -276,12 +284,17 @@ def main(argv: list[str] | None = None) -> int:
                     warn(f"无法从 USB 读取{label}，请确认已连接、串口空闲且已部署固件")
             return 0 if found else 1
         if args.command == "model":
+            if args.model_action == "rollback":
+                from .service_cli import rollback_adapter
+
+                rollback_adapter(args.port, args.version)
+                return 0
             from .train_model import train
 
             result = train(args.data, args.selection, args.output, version=args.version)
             print(encode({"version": result["version"], "metrics": result["metrics"]}))
             return 0
-        if args.command in {"serve", "chat", "export", "recompute", "rebuild-profile"}:
+        if args.command in {"serve", "chat", "export", "recompute", "rebuild-profile", "perception"}:
             from .service_cli import service_command
 
             args.config = args.config or os.environ.get("STUDYMATE_CONFIG")

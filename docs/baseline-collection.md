@@ -24,7 +24,7 @@ uv run sm run --mode baseline --perception-file data/local/perception.json --inp
 2. 「精力怎么样？」依次选择足、低。
 3. 「刚才适合被提醒吗？」依次选择适合、不适合、说不清。
 
-按顺序输入三个选项编号，例如 `1 skip 3` 表示「在学习」、跳过精力、「说不清」。每题可输入 `skip`，也可只输入一个 `skip` 跳过整次自评。自评保存到 `probes`，只用于跨会话评估。
+按顺序输入三个选项编号，例如 `1 skip 3` 表示「在学习」、跳过精力、「说不清」。每题可输入 `skip`，也可只输入一个 `skip` 跳过整次自评。自评保存到 `probes`，供跨会话评估与个人适配。
 
 ## 控制会话和补录反馈
 
@@ -49,8 +49,8 @@ uv run sm feedback state engaged
 
 ## 信号接口与采集核对
 
-- 感知快照需要带时区的 ISO 8601 `timestamp`，原始字段完整保存在 `events.payload` 的 `snapshot` 对象里。输入本身也可按行追加至 `--input` JSONL，按 `source=studymate_perception` 和 `activity` 字段识别。已有 `PersonSignal` 的 JSONL 用法照旧。 [感知快照示例](../examples/muyun-perception-snapshot.json) · [PersonSignal 示例](../examples/muyun-person-signal.json)
-- 环境采集器将读数追加到 `environment.jsonl`。有效读数应提供 CO₂、摄氏温度、相对湿度。预热或不可用时可把读数设为 `null`。两份样例中的 ID 和时间是占位值。[EnvReading 示例](../examples/jinglin-env-reading.json)
+- 感知快照需要带时区的 ISO 8601 `timestamp`，原始字段完整保存在 `events.payload` 的 `snapshot` 对象里。输入本身也可按行追加至 `--input` JSONL，按 `source=studymate_perception` 和 `activity` 字段识别。`PersonSignal` 也支持 JSONL 输入。 [感知快照](../examples/camera-board-perception-snapshot.json) · [PersonSignal 示例](../examples/camera-board-person-signal.json)
+- 环境采集器将读数追加到 `environment.jsonl`。有效读数应提供 CO₂、摄氏温度、相对湿度。预热或不可用时可把读数设为 `null`。示例中的 ID 和时间可使用占位值。 [EnvReading 示例](../examples/environment-board-env-reading.json)
 - 每个事件写成一行 UTF-8 JSON，以换行结尾。每次采样使用唯一的 `event_id` 和实际采样的 Unix 毫秒时间戳。真实信号设为 `data_origin=real`，模拟信号设为 `data_origin=simulated`。保留事件文件以便核查断线或进程重启。Python 采集器也可调用 `from studymate.agent import ingest` 后执行 `ingest(event)`，返回值表示记录是否首次写入。
 - 快照在线、决策就绪且状态切换完成时，默认直接采用上游稳定状态及其时长。离线或未就绪时状态记为未知。旧 `PersonSignal` 的投入和停顿切换仍需要两条一致的新鲜信号。个人信号 20 秒后过期。环境传感器预热或不可用时，系统沿用 120 秒内最近的有效读数。
 - 事件的原采样时间为 `ts_ms`，SQLite 中的 `received_ms` 记录首次接收时间。较晚送达的事件从下一可处理时刻纳入实时评估，已有决策保留当时的条件。离线回放使用原事件时间和虚拟接收时间。
@@ -96,5 +96,5 @@ sqlite3 data/local/demo.sqlite3 'SELECT action, variant, score, reason FROM deci
 ## 设计和离线数据
 
 - [个人 Agent MVP 设计](agent-mvp-design.md)说明输入、决策和评估方法。
-- [第一轮决策报告](../experiments/route-compare/REPORT.md)、[第二轮决策报告](../experiments/route-compare-v2/REPORT.md)和[模型选型](model-selection.md)记录离线比较。
-- [第一版情景卡](../data/vignettes-v1/README.md)和[第二版固定划分](../data/vignettes-v2/README.md)是用于比较决策模型的合成数据。真实采集保存在本机私有数据目录。
+- [vignettes-v1 模型评估](../experiments/route-compare/REPORT.md)、[vignettes-v2 模型评估](../experiments/route-compare-v2/REPORT.md)和[模型选型](model-selection.md)记录离线比较。
+- [第一版情景卡](../data/vignettes-v1/README.md)和[第二版固定划分](../data/vignettes-v2/README.md)是决策模型评估使用的合成数据。真实采集保存在本机私有数据目录。

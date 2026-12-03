@@ -21,10 +21,18 @@ export interface SourceHealth {
 
 export interface Health {
   mode: string;
+  /** focus or buddy; absent from services older than the interaction-mode contract. Read through lib/interactionMode.ts. */
+  interaction_mode?: string;
+  /** The last real switch `{source, ts_ms, seq}`, null before any; read through lib/interactionMode.ts applyHealth. */
+  interaction_mode_last_change?: unknown;
   model_backend: string;
   model: string | null;
   model_fallback_reason: string | null;
   config_version: string;
+  /** standard or demo; absent from older services (read as standard). Read through lib/demo.ts. */
+  config_profile?: string;
+  /** Values the demo profile changes; empty for standard. Read through lib/demo.ts adaptDifferences. */
+  config_differences?: unknown;
   profile_version: string | null;
   sources: Record<string, SourceHealth>;
   slots: Record<string, SlotHealth>;
@@ -32,13 +40,22 @@ export interface Health {
   /** Validity of personal signals and environment readings, in seconds, from the active configuration. */
   signal_seconds?: number;
   valid_seconds?: number;
-  /** Last seq the service assigned on /events/stream; 0 for an empty log. */
+  /** Last seq the service assigned on /events/stream; 0 for an empty log. Same value as `seq` (compatibility). */
   latest_event_seq?: number;
+  /** Service generation; seqs only compare within one epoch. Read through lib/epoch.ts. */
+  epoch?: string;
+  /** Last seq the service assigned, in `epoch`. */
+  seq?: number;
+  /** Service clock (Unix ms) when this snapshot was taken; ages are `now_ms − ts_ms`, never the browser's Date. */
+  now_ms?: number;
   decision_backend?: string | null;
   decision_model_version?: string | null;
   decision_fallback_reason?: string | null;
   /** Spoken reminders and input; read only through lib/voice.ts voiceHealthView. */
   voice?: unknown;
+  /** Whether replay suggests retraining the base model; read through lib/decisionModel.ts retrainOf. */
+  base_retrain_suggested?: boolean;
+  base_retrain_reasons?: unknown;
 }
 
 /** `state` is an open dict built by Memory.snapshot / current_state. */
@@ -61,6 +78,8 @@ export interface DecisionRecord {
   session_id: string;
   ts_ms: number;
   mode: string;
+  /** Interaction mode when the decision was made (focus / buddy); null for older records. */
+  interaction_mode?: string | null;
   candidate: string;
   action: string;
   variant: string | null;
@@ -69,6 +88,8 @@ export interface DecisionRecord {
   benefit: number | null;
   acceptance_probability: number | null;
   config_version: string;
+  /** Profile in force when the decision was made; absent on older SSE events (read as standard). */
+  config_profile?: string;
   snapshot: Record<string, unknown>;
   reason: string;
   emitted: boolean;
@@ -78,6 +99,10 @@ export interface DecisionRecord {
   backend?: string | null;
   model_version?: string | null;
   probabilities?: Record<string, number> | null;
+  /** Base and personalized five-action probabilities and the adapter's part; read through lib/decisionModel.ts. */
+  base_probabilities?: Record<string, number> | null;
+  personalized_probabilities?: Record<string, number> | null;
+  personalization?: unknown;
   hard_rule?: string | null;
   feedback_answered?: boolean;
   feedback?: string | null;
@@ -87,14 +112,21 @@ export interface DecisionRecord {
   /** Spoken feedback only: words recognized and speech duration (ms); null for panel feedback and older records. */
   feedback_word_count?: number | null;
   feedback_speech_ms?: number | null;
+  /** Channels of the decision's action groups; read through lib/outputs.ts. Empty arrays for older records. */
+  planned_outputs?: unknown;
+  delivered_outputs?: unknown;
+  suppressed_outputs?: unknown;
 }
 
 export type StreamKind =
   | "state" | "decision" | "session_record" | "chat_start" | "chat_text" | "chat_tool_call"
-  | "chat_tool_result" | "chat_end" | "chat_error" | "chat_cancel" | "perception_status" | "device_status"
-  | "action_result" | "voice_window";
+  | "chat_tool_result" | "chat_end" | "chat_error" | "chat_cancel" | "perception_status" | "enrollment_result" | "device_status"
+  | "action_result" | "voice_window" | "voice_turn" | "voice_wake" | "voice_conversation" | "voice_transcript"
+  | "interaction_mode_changed" | "tap" | "voice_changed" | "voice_effect_changed" | "action_group" | "exploration" | "decision_model_changed";
 
 export interface StreamEvent {
+  /** Service generation of this frame; absent from older services and from events the page made up. */
+  epoch?: string;
   seq: number;
   ts_ms: number;
   kind: StreamKind | string;
@@ -126,6 +158,8 @@ export interface ProfileEntry {
   category: ProfileCategory;
   evidence: string[];
   sample_count: number;
+  /** English text; null for older entries and frozen versions without one. English views prefer it when non-empty. */
+  text_en?: string | null;
   source: "consolidation" | "chat" | "user";
   status: "active" | "watching" | "retired";
   created_ms: number;
@@ -144,6 +178,8 @@ export interface ProposalResult {
   entry_id: string | null;
   status: "accepted" | "rejected";
   reason: string | null;
+  /** What an accepted proposal did; null when rejected and on older proposals. */
+  action?: "created" | "updated" | "unchanged" | "retired" | null;
 }
 
 export interface SessionTime {
@@ -169,11 +205,14 @@ export interface ConsolidationRecord {
   effective_ms: number;
   statistics: { time: SessionTime; environment: SessionEnvironment };
   summary: string;
+  /** English summary; null on older and skipped records (and missing from older SSE events). English views prefer it. */
+  summary_en?: string | null;
   method: "model" | "template" | "skipped";
   error: string | null;
   model_elapsed_ms: number | null;
   contains_simulated_data: boolean;
   contains_replay_data?: boolean;
+  config_profile?: string;
 }
 
 export interface SessionProbe {
@@ -210,6 +249,8 @@ export interface SessionRecord {
   summary: ConsolidationRecord | null;
   profile_proposals: ProposalResult[];
   config_version: string;
+  /** demo once the session used the demo profile at any point; absent from older services. */
+  config_profile?: string;
   profile_version: string;
   quality: SessionQuality;
 }
@@ -218,6 +259,12 @@ export interface DashboardConfig {
   video_preview_url: string | null;
   /** Ordered {target, kind} list of the manual 「整组提醒」; read only through lib/actions.ts manualGroupOf. */
   manual_group?: unknown;
+  manual_actions_configured?: boolean;
+}
+
+export interface AccelerationReading {
+  status: "valid" | "warming_up" | "unavailable";
+  axes_g: [number, number, number] | null;
 }
 
 /** GET /dashboard/preview-status: the agent asks the preview server how old its latest frame is. */

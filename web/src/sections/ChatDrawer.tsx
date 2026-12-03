@@ -9,12 +9,26 @@ import {
 } from "../lib/voiceDialogue";
 import { PttControl, StageBar, VoiceOnlyEntry, VoiceTag, VoiceTimings, WakeRow, wakeSwitch } from "./VoiceTalk";
 import type { StreamEvent } from "../api/types";
-import { Badge, Collapsible, Empty, ErrorLine, JsonView, Time } from "../components/ui";
+import { Badge, Collapsible, Empty, ErrorLine, JsonView, Segmented, Time } from "../components/ui";
 import { duration } from "../lib/time";
+import { conversationChatIds } from "../lib/conversation";
+import { sharedValue, useShared } from "../lib/route";
+import { ConversationPane, showLiveConversation, useConversation } from "./Conversation";
+import { VoicePicker } from "./VoicePicker";
+import { VoiceNotReady, voiceReady } from "./VoiceNotReady";
 
+
+/** Which part of the drawer shows: typed and push-to-talk messages, or the continuous conversation. */
+type DrawerTab = "messages" | "conversation";
+const drawerTab = sharedValue<DrawerTab>("messages");
+
+/** Typed and push-to-talk turns; turns of a continuous conversation are shown by the conversation view instead. */
 export function useChatTurns() {
   const { log } = useStore();
-  return useMemo(() => chatTurns(log.events), [log.events]);
+  return useMemo(() => {
+    const inConversation = conversationChatIds(log.events);
+    return chatTurns(log.events).filter((turn) => !inConversation.has(turn.id));
+  }, [log.events]);
 }
 
 export function useVoiceRounds() {
@@ -66,6 +80,7 @@ export function ChatDrawer({ open, onClose, width, onResize, resizing, setResizi
   resizing: boolean; setResizing: (value: boolean) => void;
 }) {
   const { mergeChat, notify, health, voiceStage, refreshHealth, resolve } = useStore();
+  const ready = voiceReady(health.value);
   const turns = useChatTurns();
   const rounds = useVoiceRounds();
   const [message, setMessage] = useState("");
@@ -77,7 +92,7 @@ export function ChatDrawer({ open, onClose, width, onResize, resizing, setResizi
   const following = useRef(true);
   const [showLatest, setShowLatest] = useState(false);
   // Turns whose POST /chat stream ended without a terminal event; shown as interrupted unless an end arrives later.
-  const interrupted = useSyncExternalStore(interruptedTurns.subscribe, interruptedTurns.get);
+  const interrupted = useSyncExternalStore(interruptedTurns.subscribe, interruptedTurns.get, interruptedTurns.get);
   // A send the service never confirmed (no chat_start): the text stays in the input box.
   const [unconfirmed, setUnconfirmed] = useState<string | null>(null);
   const running = runningTurn(turns, interrupted);
@@ -91,7 +106,21 @@ export function ChatDrawer({ open, onClose, width, onResize, resizing, setResizi
   const stage = stageView(voiceStage, now, { cloud: dialogue?.cloudAudio });
   const runningText = running !== null && !isVoiceTurn(running) ? running : null;
   const voiceBusy = stage.active || (running !== null && isVoiceTurn(running));
-  const block = pttBlock(dialogue, runningText !== null || sending);
+  const conversation = useConversation();
+  const [tab, setTab] = useShared(drawerTab);
+  // A conversation that starts (here, or found running when the page opens) brings its tab forward once.
+  const shownFor = useRef<string | null>(null);
+  useEffect(() => {
+    const id = conversation.active ? conversation.view?.id ?? null : null;
+    if (id && shownFor.current !== id) {
+      shownFor.current = id;
+      showLiveConversation();
+      setTab("conversation");
+    }
+  }, [conversation.active, conversation.view?.id, setTab]);
+  const block = conversation.active
+    ? { code: "conversation_active", text: "连续对话进行中，结束后才能按住说话", tone: "warn" as const }
+    : pttBlock(dialogue, runningText !== null || sending);
   // One timeline. A voice round is one item from the moment its capture ended (「识别中…」) through its transcript,
   // reply and end, keyed by voice_turn_id, so the placeholder bubble becomes the real one in place. Typed turns and
   // older voice turns without a voice_turn_id keep their chat id.
@@ -171,7 +200,7 @@ export function ChatDrawer({ open, onClose, width, onResize, resizing, setResizi
   // Scrolling follows only if the reader was already at the bottom; sending does not pull them down.
   const send = async (override?: string) => {
     const text = (override ?? message).trim();
-    if (!text || sending || running || voiceBusy) return;
+    if (!text || sending || running || voiceBusy || conversation.active) return;
     setSending(true);
     setError(null);
     setUnconfirmed(null);
@@ -236,9 +265,15 @@ export function ChatDrawer({ open, onClose, width, onResize, resizing, setResizi
       <div className="drawer-inner">
         <header className="drawer-head">
           <h2>对话</h2>
+          <Segmented<DrawerTab> label="对话方式" value={tab} onChange={setTab} options={[
+            { value: "messages", label: "消息" },
+            { value: "conversation", label: conversation.active ? "连续对话 · 进行中" : "连续对话" },
+          ]} />
           <span className="spacer" />
+          {ready && <VoicePicker conversation={conversation} />}
           <button type="button" className="icon-button" aria-label="收起对话" onClick={onClose}>×</button>
         </header>
+        {tab === "conversation" ? <ConversationPane open={open} conversation={conversation} voiceReady={ready !== false} /> : <>
         <div className="chat-scroll">
           <div className="chat-list" ref={listRef} onScroll={onScroll}>
             {timeline.length === 0 && !sending && <Empty>还没有对话。</Empty>}
@@ -288,19 +323,34 @@ export function ChatDrawer({ open, onClose, width, onResize, resizing, setResizi
                 {cancelling !== null ? "取消中…" : "取消本轮"}
               </button>
             ) : (
-              <button type="submit" className="button primary" disabled={!message.trim() || sending || voiceBusy}>发送</button>
+              <button type="submit" className="button primary" disabled={!message.trim() || sending || voiceBusy || conversation.active}>发送</button>
             )}
           </form>
           {runningText && (
             <div className="muted small">服务一次只处理一轮。可以先写下一条，本轮结束后再发送。</div>
           )}
-          {voiceBusy && !runningText && (
+          {conversation.active && !runningText && (
+            <div className="input-note">连续对话进行中，文字和按住说话先暂停；可以先写下一条。</div>
+          )}
+          {voiceBusy && !runningText && !conversation.active && (
             <div className="input-note">{VOICE_CODES.voice_busy}；可以先写下一条。</div>
           )}
+          {ready === false ? <VoiceNotReady /> : <>
           <PttControl open={open} block={block} interrupt={stage.active} now={now} stage={voiceStage} health={dialogue} mic={mic} />
+          <div className="chat-conversation-entry">
+            <span className="chat-conversation-text">
+              <strong>连续对话</strong>
+              <span className="muted">多轮免按键，边说边出文字</span>
+            </span>
+            <button type="button" className="button compact" onClick={() => { showLiveConversation(); setTab("conversation"); }}>
+              {conversation.active ? "回到对话" : "打开"}
+            </button>
+          </div>
           <WakeRow wake={wake} health={dialogue} mic={mic} onChanged={refreshHealth}
-            inputLoading={health.value?.voice !== undefined && (health.value.voice as { input_reason?: unknown }).input_reason === "loading"} />
+            inputLoading={ready === true && (health.value?.voice as { input_reason?: unknown }).input_reason === "loading"} />
+          </>}
         </footer>
+        </>}
       </div>
     </aside>
   );

@@ -75,16 +75,34 @@ class OllamaVoice:
         self.url, self.model, self.transport = url, model, transport
 
     async def tokens(self, context, question):
+        messages = [{"role": "system", "content": SYSTEM + "\n\n" + context},
+                    {"role": "user", "content": question}]
+        async with aclosing(self.messages(messages)) as stream:
+            async for message in stream:
+                if content := message.get("content"):
+                    yield content
+
+    async def require_tools(self):
+        try:
+            async with httpx.AsyncClient(base_url=self.url, timeout=5, trust_env=False, transport=self.transport) as client:
+                reply = (await client.post("/api/show", json={"model": self.model})).raise_for_status().json()
+                if reply.get("remote_host") or reply.get("remote_model"):
+                    raise ModelError("ollama_local_model_required")
+                if "tools" not in reply.get("capabilities", ()):
+                    raise ModelError("ollama_tools_unsupported")
+        except (httpx.HTTPError, ValueError, TypeError, AttributeError):
+            raise ModelError("ollama_unavailable") from None
+
+    async def messages(self, messages, *, tools=None):
         try:
             async with httpx.AsyncClient(base_url=self.url, timeout=30, trust_env=False, transport=self.transport) as client:
                 payload = {
                     "model": self.model, "stream": True, "think": False,
                     "options": {"temperature": 0, "num_predict": 96},
-                    "messages": [
-                        {"role": "system", "content": SYSTEM + "\n\n" + context},
-                        {"role": "user", "content": question},
-                    ],
+                    "messages": messages,
                 }
+                if tools is not None:
+                    payload["tools"] = tools
                 async with client.stream("POST", "/api/chat", json=payload) as response:
                     response.raise_for_status()
                     async for line in response.aiter_lines():
@@ -93,11 +111,10 @@ class OllamaVoice:
                         item = json.loads(line)
                         if item.get("error"):
                             raise ModelError("ollama_generation_failed")
-                        content = item.get("message", {}).get("content")
-                        if content:
-                            if not isinstance(content, str):
+                        if message := item.get("message"):
+                            if not isinstance(message, dict) or not isinstance(message.get("content", ""), str):
                                 raise ModelError("invalid_ollama_stream")
-                            yield content
+                            yield message
                         if item.get("done") is True:
                             return
         except (httpx.HTTPError, ValueError, TypeError, AttributeError):

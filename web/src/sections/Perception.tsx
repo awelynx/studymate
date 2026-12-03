@@ -1,15 +1,17 @@
 import { own } from "../lib/lookup";
-import { KIND_LABELS, errorText, isReplay, optionText, selectorState, switchingUnconfigured, type SourceKind } from "../lib/videoSources";
+import { CAMERA_BOARD_SOURCE, KIND_LABELS, errorText, isReplay, optionText, selectorState, switchingUnconfigured, type SourceKind } from "../lib/videoSources";
 import { VIDEO_STATE_TEXT, type VideoState } from "../lib/video";
 import { describe, useNow, useStore } from "../store";
+import { CameraPreview, useCameraDevice } from "./CameraPreview";
 import { Badge, Empty, ErrorLine, Id, Loading, Panel, ReplayBadge, SimBadge, Time } from "../components/ui";
 import { STATE_LABELS, label } from "../lib/labels";
 import { ago, duration, fullTime } from "../lib/time";
 import { useVideo } from "./videoContext";
+import { EnrollmentBlock } from "./Enrollment";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import { api } from "../api/client";
 import {
-  COARSE_TITLE, REASON_LABELS, awaitingEnrollment, calibrationOf, isCoarse, enrollMessage, hintParts, perceptionView, type Calibration, type Enrollment,
+  COARSE_TITLE, REASON_LABELS, calibrationOf, enrollmentView, isCoarse, hintParts, perceptionView, type Calibration,
   type PerceptionStatus, type Tone,
 } from "../lib/perception";
 
@@ -120,15 +122,13 @@ function statusMerged(status: PerceptionStatus | null, video: VideoState): boole
 
 /**
  * Managed perception, between the source row and the video: state with its dot, run time and restarts, exit code
- * and reason on failure, the service's hint, and the actions the state allows (enrol, restart). Unmanaged is one
+ * and reason on failure, the service's hint, enrolment (see Enrollment.tsx) and restart. Unmanaged is one
  * grey line.
  */
 function PerceptionRow() {
-  const { perception, refreshPerception, notify, snapshot, resolve } = useStore();
-  const snapPerception = (snapshot.value?.state?.perception ?? null) as Record<string, unknown> | null;
-  const enrolled = typeof snapPerception?.enrolled === "boolean" ? snapPerception.enrolled : null;
+  const { perception, refreshPerception, notify, resolve } = useStore();
   const now = useNow(1000);
-  const [busy, setBusy] = useState<"enroll" | "restart" | null>(null);
+  const [busy, setBusy] = useState<"restart" | null>(null);
   // An action's result belongs to the state it was produced in; once the state moves on it is no longer shown.
   const [result, setResult] = useState<{ ok: boolean; text: string; status: string; action: string } | null>(null);
   const video = useVideo();
@@ -142,7 +142,8 @@ function PerceptionRow() {
     if (perception.error) return <ErrorLine>读取感知状态失败：{perception.error}</ErrorLine>;
     return null;
   }
-  const view = perceptionView(status, enrolled);
+  const view = perceptionView(status);
+  const enrollment = enrollmentView(status);
   const merged = statusMerged(status, video.state);
   const videoPart = merged && (
     <span className="video-part"><span className="muted">· 视频</span> <span className="text-ok">{VIDEO_STATE_TEXT[video.state]}</span></span>
@@ -155,24 +156,6 @@ function PerceptionRow() {
       </div>
     );
   }
-  const enroll = async () => {
-    if (busy) return;
-    setBusy("enroll");
-    setResult(null);
-    let value: Enrollment | null = null;
-    let requestError: string | null = null;
-    try {
-      value = await api.enrollPerception();
-      resolve("perception-enroll");
-    } catch (err) {
-      requestError = describe(err);
-      notify("perception-enroll", err);
-    }
-    setResult({ ...enrollMessage(value, requestError), status: status.status, action: "enroll" });
-    setBusy(null);
-    // The response is the operation's result, not the state; read the state (newer events still win).
-    void refreshPerception();
-  };
   const restart = async () => {
     if (busy) return;
     setBusy("restart");
@@ -202,19 +185,11 @@ function PerceptionRow() {
         {(status.status === "failed" || status.status === "stopped") && status.last_exit_code !== null && (
           <span className="muted num">退出码 {status.last_exit_code}</span>
         )}
-        {status.reason && status.status !== "running" && <code className="mono-soft">{status.reason}</code>}
+        {status.reason && status.status !== "running" && !enrollment && <code className="mono-soft">{status.reason}</code>}
         {videoPart}
       </div>
       {perception.error && <div className="small text-bad">读取感知状态失败：{perception.error}（显示的是上次结果）</div>}
-      {view.canEnroll && (
-        <div className="perception-action">
-          <button type="button" className="button primary compact" disabled={busy !== null || awaitingEnrollment(result, status.status)}
-            onClick={() => void enroll()}>
-            {busy === "enroll" ? "登记中…" : "登记本人"}{busy === "enroll" && <span className="spinner small" aria-hidden />}
-          </button>
-          <span className="small muted">用当前摄像头画面登记，只保存在感知进程里；感知进程重启后需要重新登记</span>
-        </div>
-      )}
+      {enrollment && <EnrollmentBlock view={enrollment} status={status} />}
       {/* Enrolment: the button is the way; the service's command is the same action, folded away. */}
       {status.hint && status.status !== "running" && (view.canEnroll ? (
         <details className="hint-more small">
@@ -274,8 +249,10 @@ function SourceRow() {
     observer.observe(select);
     return () => observer.disconnect();
   }, [closedText]);
-  const hasAddress = current !== null && current.kind !== "camera";
-  const showDetail = current !== null && !perceptionDown && (truncated || hasAddress);
+  // The camera board source is the service's own relay (a loopback address): say that instead of the address.
+  const relayed = current?.id === CAMERA_BOARD_SOURCE;
+  const hasAddress = current !== null && current.kind !== "camera" && !relayed;
+  const showDetail = current !== null && !perceptionDown && (truncated || hasAddress || relayed);
   if (switchingUnconfigured(list) && !perceptionDown) {
     return (
       <div className="source-row">
@@ -298,6 +275,7 @@ function SourceRow() {
           <span className="source-detail-name">{current.label}</span>
           <span className="muted"> · {own(KIND_LABELS, current.kind)}</span>
           {hasAddress && <> <span className="muted">·</span> <code className="mono-soft source-detail-value">{String(current.value)}</code></>}
+          {relayed && <span className="muted"> · 经服务转发，和「摄像头板画面」是同一路</span>}
         </div>
       )}
       {!current && !perceptionDown && reason && <div className="source-detail small muted">{reason}</div>}
@@ -361,7 +339,7 @@ export function PerceptionStrip() {
             <dt>视频源</dt>
             <dd>
               {own(KIND_LABELS, raw.source_kind as SourceKind) ?? raw.source_kind}
-              {isReplay(raw) && <> <ReplayBadge title="当前画面来自文件回放" /></>}
+              {isReplay(raw) && <> <ReplayBadge title="感知快照来自文件回放" /></>}
             </dd>
           </>
         )}
@@ -444,6 +422,19 @@ export function CalibrationNotice({ calibration, status, sourceId }: { calibrati
   );
 }
 
+/**
+ * Wait for config before choosing the preview. The narrow summary already handles the configured stream;
+ * its separate camera board panel is only needed when there is no configured preview.
+ */
+export function VideoArea({ replay = false, narrow = false }: { replay?: boolean; narrow?: boolean }) {
+  const { config } = useStore();
+  const camera = useCameraDevice();
+  if (config.loading || config.value?.video_preview_url) {
+    return narrow ? null : <VideoPreview replay={replay} />;
+  }
+  return <CameraPreview camera={camera} inline={!narrow} />;
+}
+
 export function Perception() {
   const { snapshot, perception } = useStore();
   const now = useNow(1000);
@@ -477,18 +468,17 @@ export function Perception() {
     <Panel title="视频和感知" id="perception" className="perception-panel"
       actions={<>
         {simulated ? <SimBadge title="个人插槽数据来自模拟器" /> : personalSlot && <Badge>{personalSlot.source}</Badge>}
-        {replay && <ReplayBadge title="当前画面来自文件回放" />}
       </>}>
       <SourceRow />
       <PerceptionRow />
       <CalibrationNotice calibration={calibration} status={perception.value} sourceId={raw?.source_id} />
-      <VideoPreview replay={replay} />
+      <VideoArea replay={replay} />
       {snapshot.loading && !snap && <Loading />}
       {snapshot.error && !snap && <ErrorLine>{snapshot.error}</ErrorLine>}
       {snap && (
         <div className="perception-grid">
           <div className="perception-col">
-            <h3 className="with-marks">感知快照{replay && <ReplayBadge title="快照来自文件回放" />}</h3>
+            <h3 className="with-marks">感知快照{replay && <ReplayBadge title="感知快照来自文件回放" />}</h3>
             {raw ? (
               <dl className="kv compact">
                 {RAW_FIELDS.map((field) => (
@@ -509,8 +499,7 @@ export function Perception() {
               <div className="kv-row">
                 <dt>稳定状态</dt>
                 <dd>
-                  {stable ? <Badge tone={`state-${stable}`}>{stable}</Badge> : "—"}
-                  {stable && <span className="muted"> {label(STATE_LABELS, stable)}</span>}
+                  {stable ? <Badge tone={`state-${stable}`} title={stable}>{label(STATE_LABELS, stable)}</Badge> : "—"}
                 </dd>
               </div>
               <div className="kv-row">

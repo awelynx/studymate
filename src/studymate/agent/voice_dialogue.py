@@ -4,7 +4,7 @@ import asyncio
 from contextlib import aclosing, suppress
 from dataclasses import dataclass, field
 from datetime import datetime, timezone
-import re
+import logging
 import time
 from uuid import uuid4
 
@@ -13,52 +13,20 @@ import httpx
 from .actions import Plan, TIMEOUT_SECONDS
 from .board_audio import BoardMicError
 from .chat import DialogueUnavailable
-from .service_types import ActiveVoiceTurn, StartInput, VoiceDialogueHealth, VoiceTurnId
-from .voice_cache import (
-    FILLERS, SESSION_ABSENT, SESSION_ACTIVE, SESSION_ENDED, SESSION_STARTED, VOICE_ERROR, VoiceCache,
-)
+from .service_types import ActiveVoiceTurn, VoiceDialogueHealth, VoiceTurnId
+from .voice_cache import FILLERS, VOICE_ERROR, VoiceCache
 from .voice_cloud import CloudDialogue
-from .voice_input import WINDOW_S, Capture, words
-from .voice_model import VOICE_MODELS, limit_spoken_sentence, sentences
+from .voice_commands import IntentState
+from .voice_input import WINDOW_S, Capture
+from .voice_kokoro import KokoroSynth
+from .voice_model import VOICE_MODELS, limit_spoken_sentence, sentences, take_sentence
 from .voice_realtime import RealtimeError
 from .voice_synth import VoiceSynth
+from .voice_session import UNVERIFIED, spoken_action_claims
 
 PTT_SECONDS = 20
 MAX_TURNS = 4
-START = re.compile(r"(?:start a session|start studying)(?: for (.+) minutes?)?")
-SMALL_NUMBERS = dict(zip(
-    "zero one two three four five six seven eight nine ten eleven twelve thirteen fourteen fifteen sixteen "
-    "seventeen eighteen nineteen".split(), range(20), strict=True,
-))
-TENS = dict(zip("twenty thirty forty fifty sixty seventy eighty ninety".split(), range(20, 100, 10), strict=True))
-
-
-def minutes(text):
-    if text.isdecimal():
-        return int(text)
-    before, separator, after = text.partition(" hundred")
-    if separator and before in SMALL_NUMBERS and 0 < SMALL_NUMBERS[before] < 10:
-        rest = after.strip().removeprefix("and ").strip()
-        remainder = minutes(rest) if rest else 0
-        return SMALL_NUMBERS[before] * 100 + remainder if remainder is not None and remainder < 100 else None
-    parts = text.split()
-    if len(parts) == 1:
-        return SMALL_NUMBERS.get(parts[0], TENS.get(parts[0]))
-    if len(parts) == 2 and parts[0] in TENS and 0 < SMALL_NUMBERS.get(parts[1], 0) < 10:
-        return TENS[parts[0]] + SMALL_NUMBERS[parts[1]]
-    return None
-
-
-def fixed_command(message):
-    text = " ".join(words(message))
-    if text in ("end the session", "im done", "stop the session"):
-        return "stop", None
-    match = START.fullmatch(text)
-    if match and match[1] is None:
-        return "start", None
-    if match and (number := minutes(match[1])) is not None:
-        return "start", number
-    return None
+LOG = logging.getLogger(__name__)
 
 
 def timestamp(ms):
@@ -122,9 +90,13 @@ class VoiceDialogue:
         backend = VOICE_MODELS.get(self.settings.voice_llm)
         self.model = backend(self.settings) if backend else None
         self.cloud = CloudDialogue(self) if self.settings.voice_llm == "openai_realtime" else None
-        self.synth = VoiceSynth(self.settings)
-        voice_cache = service.voice.cache
-        self.cache = voice_cache if voice_cache.provider == "openai" else VoiceCache(voice_cache.name, voice_cache.path / "dialogue")
+        profiles = service.voice_profiles
+        self.synth = (KokoroSynth if profiles.settings.voice_provider == "kokoro" else VoiceSynth)(profiles.settings)
+        if profiles.profile_id is not None:
+            self.synth.profile_id = profiles.profile_id
+        self.synth_gate = asyncio.Lock()
+        self.intent_state = IntentState()
+        self.use_cache(service.voice.cache)
         self.active = self.press_id = self.release = self.loader = None
         self.current: ActiveVoiceTurn | None = None
         self.chains = set()
@@ -132,6 +104,16 @@ class VoiceDialogue:
         self.reason = "disabled" if self.settings.voice_llm == "none" else "starting"
         self.filler = 0
         self.closing = False
+
+    @property
+    def synth_unavailable(self):
+        provider = self.service.voice_profiles.local.provider
+        return "kokoro_unavailable" if provider == "kokoro" else "voicestudio_unavailable"
+
+    def use_cache(self, cache):
+        self.cache = cache if cache.provider == "openai" else VoiceCache(
+            cache.name, cache.path / "dialogue", provider=cache.provider, words_per_second=cache.words_per_second,
+        )
 
     def start_service(self):
         if self.cloud:
@@ -150,11 +132,12 @@ class VoiceDialogue:
             if not self.service.voice.source or (recognizer_needed and not self.service.voice.recognizer):
                 self.reason = "voice_input_unavailable"
                 return
+            await self.service.voice_commands.classifier.prepare()
             if not self.cloud:
-                await self.synth.start()
+                await self.ensure_synth()
             self.reason = None
         except Exception:
-            self.reason = "voice_input_unavailable" if self.cloud else "voicestudio_unavailable"
+            self.reason = "voice_input_unavailable" if self.cloud else self.synth_unavailable
 
     def health(self):
         reason = self.reason
@@ -163,7 +146,7 @@ class VoiceDialogue:
         elif self.settings.voice_llm != "none" and self.service.voice.permission() in ("denied", "restricted"):
             reason = "microphone_permission_denied"
         elif reason is None and not self.cloud and not self.synth.ready:
-            reason = "voicestudio_unavailable"
+            reason = self.synth_unavailable
         return VoiceDialogueHealth(
             backend=self.settings.voice_llm, model=self.cloud.model if self.cloud else self.settings.voice_llm_model if self.model else None,
             available=reason is None and not self.closing, reason=reason, active=self.current,
@@ -211,6 +194,8 @@ class VoiceDialogue:
         self.emit(turn, phase, ts_ms=now, **fields)
 
     def start(self):
+        if self.service.voice_conversation.active is not None:
+            raise DialogueUnavailable("conversation_active")
         started_ms = self.service.store.clock()
         if self.service.chat.active is not None:
             raise DialogueUnavailable("chat_busy")
@@ -221,8 +206,8 @@ class VoiceDialogue:
             if reason == "disabled":
                 reason = "voice_dialogue_disabled"
             elif reason == "starting":
-                reason = "voicestudio_unavailable" if not self.cloud and microphone.source and microphone.recognizer else "voice_input_unavailable"
-            raise DialogueUnavailable(reason or "voicestudio_unavailable")
+                reason = self.synth_unavailable if not self.cloud and microphone.source and microphone.recognizer else "voice_input_unavailable"
+            raise DialogueUnavailable(reason or self.synth_unavailable)
         if microphone.task is not None and microphone.decision_id is None:
             raise DialogueUnavailable("selftest_active")
         microphone.cancel(microphone.decision_id)
@@ -236,6 +221,8 @@ class VoiceDialogue:
         return VoiceTurnId(voice_turn_id=self.press_id)
 
     def start_wake(self, pcm, *, started_ms):
+        if self.service.voice_conversation.active is not None:
+            raise DialogueUnavailable("conversation_active")
         identifier = uuid4().hex
         initial = Turn(identifier, identifier, 1, "wake", timings={"started_ms": started_ms}, wake_pcm=pcm)
         self.schedule(initial, None, ())
@@ -248,6 +235,8 @@ class VoiceDialogue:
         self.active.add_done_callback(lambda task: self.chain_finished(initial, task))
 
     def stop(self, voice_turn_id=None):
+        if self.service.voice_conversation.active is not None:
+            raise DialogueUnavailable("conversation_active")
         if (self.release is None or self.release.is_set()
                 or (voice_turn_id is not None and voice_turn_id != self.press_id)):
             raise DialogueUnavailable("no_active_turn")
@@ -345,12 +334,17 @@ class VoiceDialogue:
             "text": text, "volume": self.settings.voice_volume,
         }
         async with httpx.AsyncClient(timeout=TIMEOUT_SECONDS, trust_env=False) as client:
-            result, _, _ = await action.send(client, uuid4().hex, Plan(kind, params, text), voice_pcm=raw)
+            plan = Plan(kind, params, text, transform_voice=False)
+            result, error, _ = await action.send(client, uuid4().hex, plan, voice_pcm=raw)
+        if result != "ok":
+            LOG.warning("Main-board %s request failed: %s", kind, error or result)
         return result == "ok"
 
-    async def speak(self, turn, text, raw, stage):
+    async def speak(self, turn, text, raw, stage, *, effect=None):
         if raw is None:
             raise TurnFailure("voice_clip_missing")
+        effect = self.service.voice_effect if effect is None else effect
+        raw = await effect.apply(raw)
 
         started = False
 
@@ -386,14 +380,37 @@ class VoiceDialogue:
                 playing.add_done_callback(lambda job: job.exception() if not job.cancelled() else None)
             raise
 
-    def fixed(self, operation, number):
-        if operation == "start" and self.service.session_id:
-            return SESSION_ACTIVE
-        if operation == "stop" and not self.service.session_id:
-            return SESSION_ABSENT
-        payload = StartInput(goal_minutes=float(number)) if number is not None else None
-        self.service.session(operation, payload)
-        return SESSION_STARTED if operation == "start" else SESSION_ENDED
+    async def ensure_synth(self):
+        async with self.synth_gate:
+            if not self.synth.ready:
+                await self.synth.start()
+
+    async def synthesize_live(self, text, *, segmented=False, steps=None):
+        async with self.synth_gate:
+            if not self.synth.ready:
+                await self.synth.start()
+            options = {"segmented": True} if segmented else {}
+            if steps is not None and self.service.voice_profiles.local.provider != "kokoro":
+                options["steps"] = steps
+            return await self.synth.synthesize(text, **options)
+
+    async def synthesize(self, text):
+        if pcm := self.cache.read(text) or self.service.voice.cache.read(text):
+            return pcm
+        return await self.synthesize_live(text)
+
+    async def speak_intent(self, turn, reply):
+        while reply:
+            sentence, reply = take_sentence(reply, final=True)
+            if sentence:
+                effect = self.service.voice_effect
+                try:
+                    pcm = await self.synthesize(sentence)
+                except Exception:
+                    raise TurnFailure("synthesis_failed") from None
+                await self.speak(turn, sentence, pcm, "answer", effect=effect)
+                turn.spoken.append(sentence)
+        await self.service.voice_commands.play_cue(self.intent_state)
 
     async def prepare_replies(self, turn, context, transcript, queue):
         try:
@@ -406,8 +423,11 @@ class VoiceDialogue:
                         self.emit(turn, "truncated")
                     if spoken is None:
                         break
+                    if spoken_action_claims(spoken):
+                        spoken = UNVERIFIED
+                    effect = self.service.voice_effect
                     try:
-                        pcm = await self.synth.synthesize(spoken)
+                        pcm = await self.synthesize_live(spoken)
                     except Exception:
                         raise TurnFailure("synthesis_failed") from None
                     if pcm is None:
@@ -415,7 +435,7 @@ class VoiceDialogue:
                         break
                     turn.timings.setdefault("synthesized_ms", []).append(self.service.store.clock())
                     self.emit(turn, "synthesized")
-                    queue.put_nowait((spoken, pcm))
+                    queue.put_nowait((spoken, pcm, effect))
         except Exception as error:
             queue.put_nowait(error if isinstance(error, TurnFailure) else TurnFailure("model_failed"))
         finally:
@@ -433,8 +453,8 @@ class VoiceDialogue:
             while (reply := await queue.get()) is not None:
                 if isinstance(reply, Exception):
                     raise reply
-                sentence, pcm = reply
-                await self.speak(turn, sentence, pcm, "answer")
+                sentence, pcm, effect = reply
+                await self.speak(turn, sentence, pcm, "answer", effect=effect)
                 turn.spoken.append(sentence)
             if not turn.spoken:
                 raise TurnFailure("no_playable_sentence")
@@ -452,6 +472,14 @@ class VoiceDialogue:
             if not pcm:
                 return None
             if self.cloud:
+                if (self.cloud.audio_input and self.service.voice.recognizer is not None
+                        and self.service.voice_commands.classifier.neighbors is not None):
+                    transcript = await self.recognize(turn, pcm)
+                    if reply := await self.service.voice_commands.reply(transcript, self.intent_state):
+                        self.cloud.record_transcript(turn, transcript)
+                        reason = None
+                        await self.speak_intent(turn, reply)
+                        return transcript, " ".join(turn.spoken)
                 outcome = await self.cloud.run_turn(turn, pcm)
                 if outcome is not None:
                     reason = None
@@ -462,13 +490,8 @@ class VoiceDialogue:
             reason = None
             turn.chat_id = self.service.chat.open_turn(transcript, source="voice")
             self.emit(turn, "transcribed", text=transcript)
-            if command := fixed_command(transcript):
-                try:
-                    text = self.fixed(*command)
-                except (ValueError, OverflowError):
-                    raise TurnFailure("session_command_failed") from None
-                await self.speak(turn, text, self.cache.read(text), "answer")
-                turn.spoken.append(text)
+            if reply := await self.service.voice_commands.reply(transcript, self.intent_state):
+                await self.speak_intent(turn, reply)
             else:
                 await self.generated(turn, transcript, previous)
             return transcript, " ".join(turn.spoken)

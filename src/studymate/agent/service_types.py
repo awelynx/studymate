@@ -6,23 +6,64 @@ from urllib.parse import urlsplit
 
 from pydantic import BaseModel, ConfigDict, Field, JsonValue, RootModel, SecretStr, field_validator, model_validator
 
-from .action_types import ActionGroup, ActionName, ActionRecord, default_action_map
+from .action_types import (
+    ActionGroup, ActionName, ActionRecord, DisplayParams, InteractionMode, InteractionModeSource, OutputAudit,
+    ReminderName, default_action_map,
+)
+from .exploration import EXPLORATION, QUESTION
 from .probe_options import ACTIVITIES, ENERGIES, SUITABILITIES
 
 
 MANAGED_SNAPSHOT = "data/local/perception-managed.json"
+ConversationEngineName = Literal["local", "openai_realtime"]
+RealtimeVoice = Literal["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"]
+VoiceEffectPreset = Literal["off", "light", "medium", "strong"]
 PerceptionState = Literal[
     "disabled", "starting", "running", "needs_enrollment", "camera_denied", "failed", "stopped",
 ]
 CalibrationState = Literal["ready", "missing", "source_mismatch", "fallback"]
+ConfigProfile = Literal["standard", "demo"]
 
 
 class Payload(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
 
 
+class InteractionModeChange(Payload):
+    interaction_mode: InteractionMode
+    source: InteractionModeSource = "panel"
+
+
+class EventCursor(Payload):
+    epoch: str
+    seq: int = Field(ge=0)
+
+
+class InteractionModeResult(InteractionModeChange, EventCursor):
+    changed: bool
+
+
+class InteractionModeLastChange(Payload):
+    source: InteractionModeSource
+    ts_ms: int
+    seq: int = Field(gt=0)
+
+
+class TapEvent(Payload):
+    tap_id: str
+    kind: Literal["single", "double"]
+    ts_ms: int = Field(ge=0)
+    device_ms: int = Field(ge=0)
+    effect: Literal["conversation_start", "conversation_stop", "mode_switch", "ignored"]
+    conversation_id: str | None = None
+    target_mode: InteractionMode | None = None
+    reason: str | None = None
+
+
 class ServiceSettings(Payload):
     port: int = Field(default=8710, ge=1, le=65535)
+    config_profile: ConfigProfile = "standard"
+    agent: dict[Literal["state", "environment", "policy", "probes"], dict[str, int | float]] = Field(default_factory=dict)
     model: str | None = None
     reasoning_effort: str = "low"
     model_timeout_seconds: float = Field(default=120, gt=0)
@@ -35,6 +76,7 @@ class ServiceSettings(Payload):
     consolidation_min_minutes: float = Field(default=5, gt=0)
     default_goal_minutes: float = Field(default=45, ge=1 / 60_000)
     decision_model_dir: str = "models/decision"
+    exploration_margin_threshold: float | None = Field(default=None, gt=0, le=1)
     history_context_fields: list[Literal["state", "load", "co2_high", "co2_rising", "at_goal"]] = Field(
         default_factory=lambda: ["at_goal"],
     )
@@ -45,23 +87,43 @@ class ServiceSettings(Payload):
     environment_source: Literal["simulated", "http", "device"] = "simulated"
     main_url: str | None = "http://studymate-feather.local"
     main_action_token: SecretStr | None = Field(default=None, repr=False, exclude=True)
-    action_map: dict[ActionName, ActionGroup] = Field(default_factory=default_action_map)
+    action_map: dict[ReminderName, ActionGroup] = Field(default_factory=default_action_map)
     voice_enabled: bool = False
     voice_name: str = Field(default="雷塞", min_length=1)
     voice_input: Literal["none", "mac", "board"] = "none"
     voice_board_agc: bool = True
     voice_llm: Literal["none", "ollama", "openai_realtime"] = "none"
-    voice_provider: Literal["voicestudio", "openai"] = "voicestudio"
+    voice_provider: Literal["voicestudio", "openai", "kokoro"] = "voicestudio"
+    voice_kokoro_voice: str = Field(default="af_heart", min_length=1)
+    voice_kokoro_model_dir: str = Field(default="data/local/voice/models/kokoro-multi-lang-v1_0", min_length=1)
     voice_realtime_model: str = Field(default="gpt-realtime-2.1-mini", min_length=1)
-    voice_realtime_voice: Literal["alloy", "ash", "ballad", "coral", "echo", "sage", "shimmer", "verse", "marin", "cedar"] = "marin"
+    voice_realtime_voice: RealtimeVoice = "marin"
     voice_realtime_input: Literal["audio", "text"] = "audio"
     voice_cloud_daily_usd_cap: float = Field(default=2, ge=0, allow_inf_nan=False)
+    voice_conversation_engine: ConversationEngineName = "local"
+    voice_intent_model_dir: str = Field(default="data/local/voice/models/all-MiniLM-L6-v2", min_length=1)
+    voice_intent_threshold: float = Field(default=0.72, ge=0, le=1)
+    voice_intent_margin: float = Field(default=0.12, ge=0, le=1)
+    voice_conversation_history_max_chars: int = Field(default=8000, ge=0)
+    voice_conversation_voicestudio_steps: int | None = Field(default=None, gt=0)
+    voice_conversation_first_sentence_words: int | None = Field(default=None, ge=1, le=15)
+    voice_conversation_idle_s: float = Field(default=60, gt=0)
+    voice_conversation_max_s: float = Field(default=600, gt=0)
+    voice_conversation_echo_guard_ms: int = Field(default=400, ge=0)
+    voice_conversation_preroll_ms: int = Field(default=600, ge=0, le=2000)
+    voice_conversation_vad_silence_ms: int = Field(default=700, ge=1, le=2000)
+    voice_conversation_tail_ms: int = Field(default=200, ge=0, le=1000)
     voice_wake: Literal["none", "local"] = "none"
     voice_wake_phrase: str = Field(default="hey minion", min_length=1)
     voice_llm_model: str = Field(default="qwen3.5:9b", min_length=1)
     voice_llm_url: str = "http://127.0.0.1:11434"
     voice_steps: int = Field(default=16, gt=0)
     voice_dialogue_steps: int = Field(default=8, gt=0)
+    voice_voicestudio_words_per_second: float | None = Field(default=None, gt=0, allow_inf_nan=False)
+    voice_effect_preset: VoiceEffectPreset = "off"
+    voice_effect_pitch_semitones: float | None = Field(default=None, ge=-12, le=12)
+    voice_effect_formant_ratio: float | None = Field(default=None, ge=0.8, le=1.3)
+    voice_effect_speed: float = Field(default=1, ge=1, le=1.15)
     voice_ambient_ms: int = Field(default=300, ge=0, lt=6000)
     voice_ambient_speech_ms: int = Field(default=250, ge=1, le=6000)
     voice_vad_model: str = Field(default="data/local/voice/models/silero_vad.onnx", min_length=1)
@@ -107,6 +169,14 @@ class ServiceSettings(Payload):
     def add_action_defaults(cls, value):
         return default_action_map() | value
 
+    @model_validator(mode="after")
+    def configure_exploration_action(self):
+        if self.exploration_margin_threshold is not None and self.config_profile == "standard":
+            self.action_map[EXPLORATION] = ActionGroup(
+                display=DisplayParams(lines=["Break or", "fresh air?"]), voice=QUESTION,
+            )
+        return self
+
     @field_validator("main_url", "camera_url")
     @classmethod
     def device_url(cls, value):
@@ -143,6 +213,36 @@ class ServiceSettings(Payload):
         })
 
 
+class PerceptionEnrollment(Payload):
+    enrolled_ms: int = Field(gt=0)
+    sample_count: int = Field(gt=0)
+
+
+class EnrollmentAttempt(Payload):
+    enrollment_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    outcome: Literal["saved", "no_qualified_frames", "save_failed", "cancelled"]
+    at_ms: int = Field(ge=0)
+
+
+class PendingEnrollment(Payload):
+    enrollment_id: str = Field(pattern=r"^[0-9a-f]{32}$")
+    started_ms: int = Field(ge=0)
+
+
+class EnrollmentResult(EnrollmentAttempt):
+    enrolled_ms: int | None = Field(default=None, gt=0)
+    sample_count: int | None = Field(default=None, gt=0)
+
+    @model_validator(mode="after")
+    def saved_metadata(self):
+        if self.outcome == "saved":
+            if self.enrolled_ms is None or self.sample_count is None:
+                raise ValueError("saved enrollment requires metadata")
+        elif self.enrolled_ms is not None or self.sample_count is not None:
+            raise ValueError("only saved enrollments include metadata")
+        return self
+
+
 class PerceptionStatus(Payload):
     managed: bool
     status: PerceptionState
@@ -150,9 +250,18 @@ class PerceptionStatus(Payload):
     calibration: CalibrationState | None = None
     source_id: str | None = None
     started_ms: int | None = None
+    enrolled: bool = False
+    enrollment: PerceptionEnrollment | None = None
+    last_enrollment: EnrollmentAttempt | None = None
+    pending_enrollment: PendingEnrollment | None = None
     restarts: int = 0
     last_exit_code: int | None = None
     hint: str
+
+
+class PerceptionStatusSnapshot(PerceptionStatus):
+    server_now_ms: int
+    epoch: str
 
 
 class IngestEvent(RootModel[JsonValue]):
@@ -220,6 +329,17 @@ class FeedbackInput(Payload):
     correct_state: Literal["engaged", "pause", "away", "unknown"] | None = None
 
 
+class ExplorationAnswer(Payload):
+    answer: Literal["no", "short_rest", "ventilate"]
+
+
+class ExplorationDetail(Payload):
+    question: str
+    options: list[Literal["short_rest", "ventilate", "no"]]
+    response: Literal["yes", "no"] | None
+    choice: Literal["short_rest", "ventilate"] | None
+
+
 class ProbeInput(Payload):
     activity: Literal[*ACTIVITIES] | None = None
     energy: Literal[*ENERGIES] | None = None
@@ -249,6 +369,7 @@ class Snapshot(Payload):
     state: dict[str, Any]
     pending_probes: list[str]
     slots: dict[str, SlotHealth]
+    exploration_count: int = 0
 
 
 class SlotHealth(Payload):
@@ -256,11 +377,12 @@ class SlotHealth(Payload):
     data_origin: Literal["real", "simulated"] | None
 
 
-class DecisionRecord(Payload):
+class DecisionRecord(OutputAudit):
     decision_id: str
     session_id: str
     ts_ms: int
     mode: str
+    interaction_mode: InteractionMode | None = None
     candidate: str
     action: str
     variant: str | None
@@ -269,6 +391,7 @@ class DecisionRecord(Payload):
     benefit: float | None
     acceptance_probability: float | None
     config_version: str
+    config_profile: ConfigProfile = "standard"
     snapshot: dict[str, Any]
     reason: str
     emitted: bool
@@ -277,6 +400,10 @@ class DecisionRecord(Payload):
     backend: Literal["rules", "xgboost"] = "rules"
     model_version: str | None = None
     probabilities: dict[str, float] | None = None
+    base_probabilities: dict[str, float] | None = None
+    personalized_probabilities: dict[str, float] | None = None
+    personalization: AdapterContribution | None = None
+    contributions: dict[DecisionModelAction, DecisionActionContribution] | None = None
     model_action: str | None = None
     hard_rule: str | None = None
     input_features: list[float | str | None] | None = None
@@ -285,6 +412,7 @@ class DecisionRecord(Payload):
     rules_comparison: dict[str, Any] | None = None
     env_missing: bool | None = None
     message: str | None = None
+    exploration: ExplorationDetail | None = None
     feedback: Literal["accept", "wait", "state"] | None = None
     feedback_answered: bool = False
     feedback_ts_ms: int | None = None
@@ -294,13 +422,122 @@ class DecisionRecord(Payload):
     actions: list[ActionRecord] = Field(default_factory=list)
 
 
+class AdapterContribution(Payload):
+    kind: Literal["linear", "tree"]
+    features: list[str]
+    margin_changes: dict[str, float]
+
+
+DecisionModelAction = Literal["silent", "ventilate", "short_rest", "wrapup", "selfcheck"]
+
+
+class DecisionContextCorrection(Payload):
+    context: str
+    action: DecisionModelAction
+    delta_logit: float
+
+
+class DecisionActionContribution(Payload):
+    delta_pp: float
+    corrections: list[DecisionContextCorrection]
+
+
+class AdapterReplay(Payload):
+    log_loss: float
+    false_interruptions: int
+    agreements: int
+    labels: int
+    silent_labels: int
+
+
+class AdapterChange(Payload):
+    context: str
+    action: str
+    delta_pp: float
+    en: str
+    zh: str
+
+
+class AdapterChannelAcceptance(Payload):
+    accepted: int
+    answered: int
+    acceptance_rate: float
+
+
+class AdapterVersion(Payload):
+    version: str
+    ordinal: int = Field(ge=0)
+    kind: Literal["base", "linear", "tree"]
+    parent_version: str | None = None
+    created_ms: int | None = None
+    new_labels: int = 0
+    changes: list[AdapterChange] = Field(default_factory=list)
+    before: AdapterReplay | None = None
+    after: AdapterReplay | None = None
+    channel_acceptance: dict[str, AdapterChannelAcceptance] = Field(default_factory=dict)
+    saturated: bool = False
+
+
+class AdapterCandidate(Payload):
+    metrics: AdapterReplay | None
+    reasons: list[Literal["loss_increased", "false_interruptions_increased", "fit_failed"]]
+    saturated: bool
+
+
+class AdapterUpdate(Payload):
+    created_ms: int
+    previous_version: str
+    current_version: str
+    baseline: AdapterReplay
+    candidates: dict[str, AdapterCandidate]
+    new_labels: int
+    channel_acceptance: dict[str, AdapterChannelAcceptance]
+    no_improvement_streak: int
+    saturation_streak: int
+
+
+class AdapterVersions(Payload):
+    current_version: str | None
+    current_ordinal: int | None
+    versions: list[AdapterVersion]
+    last_update: AdapterUpdate | None
+
+
+class AdapterRollbackInput(Payload):
+    version: str = Field(min_length=1)
+    source: Literal["panel", "cli"] = "panel"
+
+
+class AdapterRollback(Payload):
+    current_version: str
+    ordinal: int = Field(ge=0)
+
+
+class AdapterComparisonSide(Payload):
+    version: str
+    action: str
+    variant: str | None
+    rule: str | None
+    base_probabilities: dict[str, float] | None
+    personalized_probabilities: dict[str, float] | None
+
+
+class AdapterComparison(Payload):
+    decision_id: str
+    left: AdapterComparisonSide
+    right: AdapterComparisonSide
+
+
 class StreamEvent(Payload):
+    epoch: str
     seq: int
     ts_ms: int
     kind: Literal[
         "state", "decision", "session_record", "chat_start", "chat_text", "chat_tool_call",
-        "chat_tool_result", "chat_end", "chat_error", "chat_cancel", "perception_status", "device_status",
-        "action_result", "voice_window", "voice_turn", "voice_wake",
+        "chat_tool_result", "chat_end", "chat_error", "chat_cancel", "perception_status", "enrollment_result", "device_status",
+        "action_result", "voice_window", "voice_turn", "voice_wake", "voice_conversation", "voice_transcript",
+        "interaction_mode_changed", "tap", "voice_changed", "voice_effect_changed", "action_group", "exploration",
+        "decision_model_changed",
     ]
     turn_id: int | None
     data: dict[str, Any]
@@ -374,9 +611,98 @@ class WakeStatus(WakeInput):
     today_count: int
 
 
+ConversationPhase = Literal["started", "listening", "user_speaking", "thinking", "speaking"]
+ConversationEnd = Literal["user_stop", "idle", "max_duration", "cost_cap", "error"]
+
+
+class VoiceConversationStatus(Payload):
+    active: bool
+    engine: ConversationEngineName
+    idle_s: float
+    max_s: float
+    conversation_id: str | None = None
+    state: ConversationPhase | None = None
+    started_ms: int | None = None
+
+
+class VoiceConversationRecord(Payload):
+    conversation_id: str
+    engine: ConversationEngineName
+    idle_s: float | None
+    max_s: float | None
+    started_ms: int
+    ended_ms: int | None
+    end_reason: ConversationEnd | None
+    turn_count: int
+    cost_usd_estimate: float
+
+
+class VoiceConversationTurn(Payload):
+    turn_id: int
+    turn: int
+    user_message: str
+    reply: str | None
+    started_ms: int
+    ended_ms: int | None
+    status: Literal["running", "completed", "cancelled", "error"]
+    timings: dict[str, int | None] | None
+
+
+class VoiceConversationPage(Payload):
+    as_of_seq: int
+    conversations: list[VoiceConversationRecord]
+
+
+class VoiceConversationDetail(VoiceConversationRecord):
+    as_of_seq: int
+    turns: list[VoiceConversationTurn]
+
+
+class VoiceSelectionRequest(Payload):
+    provider: str = Field(min_length=1)
+    voice: str = Field(min_length=1)
+
+
+class VoiceSelection(Payload):
+    provider: Literal["voicestudio", "kokoro", "openai"]
+    voice: str = Field(min_length=1)
+
+
+class VoiceOption(VoiceSelection):
+    label: str
+    language: str | None = None
+    available: bool
+    unavailable_reason: Literal[
+        "model_missing", "engine_unreachable", "voice_deleted", "synthesis_failed", "cloud_engine_disabled",
+    ] | None = None
+
+
+class VoiceSelectionResult(VoiceOption, EventCursor):
+    pass
+
+
+class VoiceEffectInput(Payload):
+    preset: VoiceEffectPreset
+
+
+class VoiceEffectStatus(VoiceEffectInput, EventCursor):
+    pass
+
+
+class VoicePreviewResult(VoiceSelection):
+    action_id: str
+    result: Literal["ok"] = "ok"
+
+
+class VoiceOptions(Payload):
+    voices: list[VoiceOption]
+
+
 class VoiceHealth(Payload):
     dialogue: VoiceDialogueHealth
     wake: WakeStatus
+    conversation: VoiceConversationStatus
+    selection: VoiceSelection
     playback_enabled: bool
     cache_ready: bool
     clips_ready: int
@@ -394,12 +720,23 @@ class VoiceHealth(Payload):
     ] | None = None
 
 
-class Health(Payload):
+class ConfigDifference(Payload):
+    key: str
+    standard: int | float
+    demo: int | float
+
+
+class Health(EventCursor):
+    now_ms: int
     mode: str
+    interaction_mode: InteractionMode
+    interaction_mode_last_change: InteractionModeLastChange | None = None
     model_backend: str
     model: str | None
     model_fallback_reason: str | None
     config_version: str
+    config_profile: ConfigProfile = "standard"
+    config_differences: list[ConfigDifference] = Field(default_factory=list)
     profile_version: str | None
     sources: dict[str, SourceHealth]
     slots: dict[str, SlotHealth]
@@ -407,6 +744,8 @@ class Health(Payload):
     decision_backend: Literal["rules", "xgboost"]
     decision_model_version: str | None
     decision_fallback_reason: str | None
+    base_retrain_suggested: bool = False
+    base_retrain_reasons: list[Literal["replay_loss_not_improved", "adapter_at_constraint"]] = Field(default_factory=list)
     signal_seconds: float
     valid_seconds: float
     latest_event_seq: int
@@ -432,9 +771,13 @@ class ProfileProposal(Payload):
     action: Literal["add", "update", "retire"]
     entry_id: str | None = None
     text: str | None = None
+    text_en: str | None = None
     category: Literal["habit", "preference", "fact"] | None = None
     evidence: list[str] = Field(min_length=1)
     sample_count: int = Field(ge=0)
+
+
+ProfileAction = Literal["created", "updated", "unchanged", "retired"]
 
 
 class ProposalResult(Payload):
@@ -442,11 +785,13 @@ class ProposalResult(Payload):
     entry_id: str | None = None
     status: Literal["accepted", "rejected"]
     reason: str | None = None
+    action: ProfileAction | None = None
 
 
 class ProfileEntry(Payload):
     entry_id: str
     text: str
+    text_en: str | None = None
     category: Literal["habit", "preference", "fact"]
     evidence: list[str]
     sample_count: int
@@ -477,13 +822,21 @@ class ModelProposal(Payload):
     action: Literal["add", "update", "retire"]
     entry_id: str | None = Field(description="新增填 null，修改或淘汰填已有条目编号。")
     text: str | None = Field(description="新增或修改填写正文，淘汰填 null。")
+    text_en: str | None = Field(description="新增或修改时填写同一正文的英文，淘汰填 null。")
     category: Literal["habit", "preference", "fact"] | None
     evidence: list[str] = Field(description="只填写输入中已列出的记录编号。")
     sample_count: int = Field(description="统计中的实际样本数。")
 
+    @model_validator(mode="after")
+    def require_english_text(self) -> ModelProposal:
+        if self.action != "retire" and (not self.text_en or not self.text_en.strip()):
+            raise ValueError("English text is required for new or updated model proposals")
+        return self
+
 
 class ConsolidationOutput(Payload):
     summary: str
+    summary_en: str
     proposals: list[ModelProposal]
 
 
@@ -493,11 +846,13 @@ class ConsolidationRecord(Payload):
     effective_ms: int
     statistics: ConsolidationStatistics
     summary: str
+    summary_en: str | None = None
     method: Literal["model", "template", "skipped"]
     error: str | None
     model_elapsed_ms: int | None
     contains_simulated_data: bool
     contains_replay_data: bool = False
+    config_profile: ConfigProfile = "standard"
 
 
 class SessionTime(Payload):
@@ -559,8 +914,10 @@ class SessionRecord(Payload):
     summary: ConsolidationRecord | None
     profile_proposals: list[ProposalResult]
     config_version: str
+    config_profile: ConfigProfile = "standard"
     profile_version: str
     quality: SessionQuality
+    exploration_count: int = 0
 
 
 class ProfileRebuild(Payload):

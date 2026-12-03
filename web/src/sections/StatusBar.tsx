@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { useStore, useNow } from "../store";
-import { Badge, ReplayBadge, SimBadge, Time } from "../components/ui";
+import { Badge, ReplayBadge, SimBadge, Time, TuneIcon } from "../components/ui";
+import { DEMO_TEXT, demoFlag, demoLead, differenceLabel, differenceValue, type DemoFlag } from "../lib/demo";
 import { isReplay } from "../lib/videoSources";
 import { usePopover } from "../components/usePopover";
 import { sourceCounts, type SourceRow } from "../lib/sources";
@@ -11,35 +12,22 @@ import { PHASE_LABELS, SLOT_LABELS, label } from "../lib/labels";
 import { ago, duration } from "../lib/time";
 import { SESSION_ACTIONS, useSessionActions } from "./sessionActions";
 import { revealProbe } from "./Probe";
-import { devicesOf, environmentSource, focusForSource, offlineCount, signalsOf } from "../lib/devices";
-import { hrefFor, type Page } from "../lib/route";
+import { environmentSource, focusForSource, signalsOf } from "../lib/devices";
+import { hrefFor } from "../lib/route";
+import { modeFlag } from "../lib/mode";
+import { ModeMarker } from "./InteractionMode";
 import { dialogueHealth, latestWake, pttBlock, stageView, wakeHealth } from "../lib/voiceDialogue";
 import { CloudIcon, MicIcon, SpeakerIcon, WakeIcon } from "./VoiceTalk";
+import { EPOCH_WHY, shortEpoch } from "../lib/epoch";
 
-/** 「监控」 and 「设备」; the devices tab carries a small red count while any device is offline. */
-function PageTabs({ page }: { page: Page }) {
-  const { devices } = useStore();
-  const list = devicesOf(devices.state);
-  const offline = offlineCount(list);
-  const names = list.filter((device) => device.status === "offline").map((device) => device.name).join("、");
-  return (
-    <nav className="page-tabs" aria-label="页面">
-      <a href={hrefFor("home")} className="page-tab" aria-current={page === "home" ? "page" : undefined}>监控</a>
-      <a href={hrefFor("devices")} className="page-tab" aria-current={page === "devices" ? "page" : undefined}
-        title={offline ? `离线：${names}` : undefined}>
-        设备
-        {offline > 0 && <span className="tab-count" aria-label={`${offline} 块设备离线`}>{offline}</span>}
-      </a>
-    </nav>
-  );
-}
-
-export function StatusBar({ page, chatOpen, onToggleChat, chatBusy, chatButtonRef }: {
-  page: Page; chatOpen: boolean; onToggleChat: () => void; chatBusy: boolean; chatButtonRef?: React.Ref<HTMLButtonElement>;
+export function StatusBar({ chatOpen, onToggleChat, chatBusy, chatButtonRef }: {
+  chatOpen: boolean; onToggleChat: () => void; chatBusy: boolean; chatButtonRef?: React.Ref<HTMLButtonElement>;
 }) {
-  const { health, connection, log, snapshot, voiceStage } = useStore();
+  const { health, connection, log, snapshot, voiceStage, epochReset, dismissEpochReset } = useStore();
   const now = useNow(500);
   const h = health.value;
+  const mode = modeFlag(h?.mode);
+  const demo = demoFlag(h);
   const pendingProbes = snapshot.value?.pending_probes.length ?? 0;
   // A voice round in progress shows on the button, so it is visible with the drawer closed. It follows the service's
   // phase: 「准备收音」 before the service listens, 「在听」 while it does, 「在回答」 while the board plays the reply.
@@ -70,13 +58,10 @@ export function StatusBar({ page, chatOpen, onToggleChat, chatBusy, chatButtonRe
     <header className="statusbar" ref={barRef}>
       <div className="statusbar-row">
         <div className="brand">StudyMate <span className="muted">开发面板</span></div>
-        <PageTabs page={page} />
+        {demo && <DemoMarker flag={demo} />}
+        <ModeMarker />
         <div className="status-items">
-          <div className="status-item" title="运行模式（启动参数 --mode）">
-            <span className="status-key">模式</span>
-            {h ? <Badge tone={h.mode === "live" ? "accent" : "neutral"}>{h.mode}</Badge>
-              : <span className="muted">{health.loading ? "…" : "未知"}</span>}
-          </div>
+          {mode && <Badge tone="warn" title={mode.title}><span className="mode-flag">{mode.text}</span></Badge>}
           <div className="status-item shrink" title={h ? `模型后端 ${h.model_backend}${h.model ? ` · ${h.model}` : ""}${h.model_fallback_reason ? `；回退原因：${h.model_fallback_reason}` : ""}` : "模型后端"}>
             <span className="status-key">模型</span>
             {h ? (
@@ -135,7 +120,81 @@ export function StatusBar({ page, chatOpen, onToggleChat, chatBusy, chatButtonRe
           {" "}{Math.max(0, Math.ceil((connection.nextAt - now) / 1000))} 秒后进行，恢复后从序号 #{log.cursor} 续接。断开期间页面数据不会更新。
         </div>
       )}
+      {epochReset && (
+        <div className="banner banner-info epoch-banner" role="status"
+          title={`旧世代 ${epochReset.from || "未知"} → 新世代 ${epochReset.to ?? "未知"}；发现于${EPOCH_WHY[epochReset.why]}`}>
+          <span>
+            <strong>服务换了一代</strong>（重启或换了数据库，<span className="mono-soft">{shortEpoch(epochReset.from || null)}</span> → <span className="mono-soft">{shortEpoch(epochReset.to)}</span>）。
+            旧的事件序号已作废，页面在 <Time ms={epochReset.at} /> 丢掉旧游标，整份重新读取，之后从新序号续接。
+          </span>
+          <button type="button" className="link-button" onClick={dismissEpochReset}>知道了</button>
+        </div>
+      )}
     </header>
+  );
+}
+
+/**
+ * 「演示参数」 beside the product name while the service runs the demo configuration. Hovering with a mouse previews
+ * the differing values; a click, tap, Enter or Space pins the list open until Escape, a click outside or another click.
+ */
+export function DemoMarker({ flag }: { flag: DemoFlag }) {
+  const pop = usePopover();
+  const [hover, setHover] = useState(false);
+  const { close, open: pinned } = pop;
+  const open = pinned || hover;
+  const id = "demo-differences";
+  useEffect(() => {
+    if (!hover || pinned) return;
+    const dismissPreview = (event: KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing) return;
+      setHover(false);
+      close(true);
+    };
+    document.addEventListener("keydown", dismissPreview);
+    return () => document.removeEventListener("keydown", dismissPreview);
+  }, [hover, pinned, close]);
+  return (
+    <div className="popover-anchor demo-anchor" ref={pop.root}
+      onPointerEnter={(event) => { if (event.pointerType === "mouse") setHover(true); }}
+      onPointerLeave={(event) => { if (event.pointerType === "mouse") setHover(false); }}>
+      <button type="button" ref={pop.trigger} className="demo-flag" aria-expanded={open} aria-controls={open ? id : undefined}
+        onClick={() => { setHover(false); pop.toggle(); }}>
+        <TuneIcon />{DEMO_TEXT}<span className="caret" aria-hidden>▾</span>
+      </button>
+      {open && <div className="popover demo-popover" id={id} role="region" aria-label="演示参数与标准值"><DemoDifferences flag={flag} /></div>}
+    </div>
+  );
+}
+
+/** The list inside 「演示参数」: what the profile changes, then 参数 / 标准值 / 演示值. */
+export function DemoDifferences({ flag }: { flag: DemoFlag }) {
+  return (
+    <>
+      <h3 className="demo-popover-title"><TuneIcon size={13} />{DEMO_TEXT}</h3>
+      <p className="demo-popover-lead">
+        {demoLead(flag.differences)}
+      </p>
+      {flag.differences.length === 0 ? (
+        <p className="small muted">服务没有列出与标准配置不同的参数。</p>
+      ) : (
+        <table className="demo-table">
+          <thead><tr><th scope="col">参数</th><th scope="col" className="demo-value">标准值</th><th scope="col" className="demo-value">演示值</th></tr></thead>
+          <tbody>
+            {flag.differences.map((row) => {
+              const name = differenceLabel(row.key);
+              return (
+                <tr key={row.key}>
+                  <th scope="row">{name}<span className="demo-key">{row.key}</span></th>
+                  <td className="demo-value num">{differenceValue(row.key, row.standard)}</td>
+                  <td className="demo-value demo-now num">{differenceValue(row.key, row.demo)}</td>
+                </tr>
+              );
+            })}
+          </tbody>
+        </table>
+      )}
+    </>
   );
 }
 
@@ -157,15 +216,15 @@ function SourceSummary({ now }: { now: number }) {
   const simulatedSlots = Object.entries(h.slots).filter(([, s]) => s.source === "simulated" || s.data_origin === "simulated");
   const signals = signalsOf(devices.state);
   const envDevice = environmentSource(devices.state).deviceId;
-  // The counts open the devices page at the first source whose device is down or that is stale; the caret lists each.
+  // The counts scroll to the first source whose device is down or that is stale; the caret lists each.
   const firstStale = rows.find((row) => row.deviceDown) ?? rows.find((row) => row.stale);
-  const summaryFocus = firstStale ? focusForSource(firstStale.name, firstStale.slot, signals, envDevice) : null;
+  const summaryFocus = (firstStale ? focusForSource(firstStale.name, firstStale.slot, signals, envDevice) : null) ?? "section:signals";
   return (
     <div className="status-item popover-anchor" ref={pop.root}>
       <span className="status-key">来源</span>
       <span className="source-split">
-        <a className="status-toggle source-link" href={hrefFor("devices", summaryFocus)}
-          title={`到设备页查看${firstStale ? `（定位到${firstStale.deviceDown ? "设备不在线" : "超时"}的 ${firstStale.name}）` : ""}${unknown ? `；另有 ${unknown} 个不属于插槽的来源` : ""}`}>
+        <a className="status-toggle source-link" href={hrefFor(summaryFocus)}
+          title={`到信号总表查看${firstStale ? `（定位到${firstStale.deviceDown ? "设备不在线" : "超时"}的 ${firstStale.name}）` : ""}${unknown ? `；另有 ${unknown} 个不属于插槽的来源` : ""}`}>
           {rows.length === 0 ? <span className="muted">尚无来源</span> : (
             <>
               {ok > 0 && <span className="source-count"><span className="dot dot-ok" aria-hidden /><span className="num">{ok}</span> 正常</span>}
@@ -188,8 +247,8 @@ function SourceSummary({ now }: { now: number }) {
           <ul className="source-popover-list">
             {rows.map((row) => (
               <li key={row.name}>
-                <a className="source-item" href={hrefFor("devices", focusForSource(row.name, row.slot, signals, envDevice))}
-                  onClick={() => pop.close(false)} title="到设备页定位这个来源">
+                <a className="source-item" href={hrefFor(focusForSource(row.name, row.slot, signals, envDevice) ?? "section:signals")}
+                  onClick={() => pop.close(false)} title="到信号总表定位这个来源">
                   <SourceMark row={row} />
                   <span className="mono-soft">{row.name}</span>
                   {row.simulated && <SimBadge />}
@@ -210,7 +269,7 @@ function SourceSummary({ now }: { now: number }) {
             ))}
             {voice?.degraded && (
               <li>
-                <a className="source-item" href={hrefFor("devices", "device:local")} onClick={() => pop.close(false)} title="到设备页的本机卡片">
+                <a className="source-item" href={hrefFor("device:local")} onClick={() => pop.close(false)} title="到「连接和设备」的本机卡片">
                   <span className="dot dot-bad" aria-hidden />
                   <span>语音</span>
                   <span className="spacer" />
@@ -221,7 +280,7 @@ function SourceSummary({ now }: { now: number }) {
               </li>
             )}
           </ul>
-          <div className="small muted popover-foot">点一项到「设备」页定位对应的信号。</div>
+          <div className="small muted popover-foot">点一项定位到对应的设备卡片或信号行。</div>
         </div>
       )}
     </div>

@@ -10,7 +10,7 @@ uv run sm chat
 
 服务只监听 `127.0.0.1:8710`，使用本地 SQLite 和 WAL。通过 `--port` 或服务配置文件的 `port` 修改端口，`sm chat` 使用同一端口。默认是 `baseline`，记录影子决策。使用 `sm serve --mode live` 时，SSE 决策事件的 `emitted` 字段标记正式输出。单独运行的 `sm run` 仍按原来的方式使用数据库。运行服务时请通过 HTTP 管理该数据库。
 
-文字对话和段后整理调用本机已登录的 Codex CLI。不可用时切换到假模型。`sm serve --fake` 可强制离线。在 `sm chat` 回复期间按 Ctrl+C 可取消本轮。
+文字对话和段后整理经独立的文字模型后端执行。`sm serve --fake` 可强制离线。在 `sm chat` 回复期间按 Ctrl+C 可取消本轮。
 
 默认使用内置模拟个人状态和环境信号。要切换到外部输入，在独立的 `service.toml` 中设置以下配置，并用 `sm serve --service-config service.toml` 启动。已有的决策配置仍通过全局 `--config` 传入。
 
@@ -58,7 +58,7 @@ uv run sm rebuild-profile
 
 ## 启动开发面板
 
-开发面板是 `web/` 下的单页网页（React、TypeScript、Vite），用于查看服务的实时状态、决策流、会话记录和画像，也可以直接对话。需要 Node 18 以上，依赖只装在 `web/node_modules`。
+开发面板是 `web/` 下的单页网页（React、TypeScript、Vite），用于查看服务的实时状态、决策流、会话记录和画像，也可以直接对话。需要 Node.js 20+，依赖只装在 `web/node_modules`。
 
 日常运行使用 [快速开始](../README.md#快速开始) 中的构建和启动命令。服务启动时将 `web/dist` 挂载在根路径。
 
@@ -74,4 +74,4 @@ npm --prefix web test
 - 视频预览默认关闭。在服务配置中设置 `video_preview_url = "http://127.0.0.1:端口/路径"`，面板会用 `img` 标签直接显示该 MJPEG 地址，`GET /dashboard/config` 返回这个配置。加载失败后每 5 秒自动重试。页面不保存、截图或上传画面。
 - 页面首次连接事件流用 `after=latest`，打开前已有的决策、状态、对话、待答探针和待回应建议从各自的查询接口读取；断线后按收到的最后序号续接。曲线的历史读数来自 `GET /events/environment`。
 - 打开对话后对话栏停靠在右侧，主内容区变窄；放不下三栏时「视频和感知」收成摘要。对话栏宽度可拖动，记在浏览器里。
-- 截图见 `docs/dashboard/`。
+- 全屏演示视图位于 `/#/record`。它显示与服务同步的学习、环境、提醒、对话和段后信息。

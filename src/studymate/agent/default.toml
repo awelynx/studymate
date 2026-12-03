@@ -37,6 +37,7 @@ trend_min_readings = 3
 
 [policy]
 cooldown_seconds = 300
+repeated_rejection_cooldown_seconds = 900
 spacing_seconds = 600
 max_suggestions = 3
 ratio_cap = 1.5

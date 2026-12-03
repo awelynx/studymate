@@ -78,6 +78,7 @@ def run():
     from machine import Pin, SoftI2C
     from action_http import MainHTTP
     from actuators import Actions
+    from adxl345 import Accelerometer, TAP_POLL_MS
     import scd4x
 
     bus = SoftI2C(scl=Pin(20), sda=Pin(22), freq=100000)
@@ -89,16 +90,21 @@ def run():
     except (ImportError, OSError, MemoryError):
         oled = None
         device.last_error = "oled_missing"
-    actions = Actions(device, oled, Pin, getattr(machine, "PWM", None), getattr(machine, "I2S", None))
-    http = MainHTTP(device, readings, actions)
+    accelerometer = Accelerometer(bus, device.clock_ms, BOOT_ID)
+    actions = Actions(
+        device, oled, Pin, getattr(machine, "PWM", None), getattr(machine, "I2S", None),
+        before_motion=lambda: accelerometer.step(device.uptime_ms, True),
+    )
+    http = MainHTTP(device, readings, actions, accelerometer=accelerometer)
     shown = None
 
     while True:
         connected = device.wifi()
         readings.step()
+        accelerometer.step(device.uptime_ms, actions.tap_suppressed())
         actions.step()
         state = (readings.seq, connected)
-        if actions.display_until is not None:
+        if actions.display_until is not None or actions.listening_shown:
             shown = None
         elif oled is not None and state != shown:
             try:
@@ -107,7 +113,11 @@ def run():
                 device.last_error = "oled_write_failed"
             shown = state
         http.step(connected)
-        time.sleep_ms(5 if http.requests or actions.active is not None else LOOP_MS)
+        if http.requests or actions.active is not None:
+            delay = 5
+        else:
+            delay = TAP_POLL_MS if accelerometer.started else LOOP_MS
+        time.sleep_ms(delay)
 
 
 if __name__ == "__main__":

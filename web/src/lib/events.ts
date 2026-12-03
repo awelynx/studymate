@@ -54,8 +54,10 @@ export function mergeEvents(
 
 /**
  * URL used to (re)connect the global stream. Without an anchored cursor (first connection) it tails the stream:
- * what happened before is loaded from the query endpoints. Reconnects resume after the last known seq.
+ * what happened before is loaded from the query endpoints. Reconnects resume after the last known seq. With a known
+ * epoch the service checks it and answers 409 when the cursor belongs to an earlier generation.
  */
-export const streamUrl = (log: EventLog) => `/events/stream?after=${log.anchored ? log.cursor : "latest"}`;
+export const streamUrl = (log: EventLog, epoch: string | null = null) =>
+  `/events/stream?after=${log.anchored ? log.cursor : "latest"}${epoch ? `&epoch=${encodeURIComponent(epoch)}` : ""}`;
 
 export const TERMINAL_CHAT = new Set(["chat_end", "chat_error", "chat_cancel"]);

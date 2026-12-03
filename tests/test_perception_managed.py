@@ -111,10 +111,10 @@ def attempts(path):
 
 def test_start_status_sse_manual_enrollment_and_graceful_stop(managed_workspace):
     async def run():
-        async with managed_api("not_enrolled") as (client, service):
+        async with managed_api("not_enrolled", db="enrollment.sqlite3") as (client, service):
             awaiting = await wait_for_status(client, "needs_enrollment", "not_enrolled")
             assert awaiting["managed"] and awaiting["source_id"] == "camera:0" and awaiting["started_ms"] > 0
-            assert "pid" not in awaiting and "curl -X POST" in awaiting["hint"]
+            assert "pid" not in awaiting and "面板登记本人" in awaiting["hint"]
             health = (await client.get("/health")).json()
             assert (health["perception_status"], health["perception_reason"]) == ("needs_enrollment", "not_enrolled")
             await client.post("/sessions/start", json={"goal_minutes": 0.01})
@@ -127,17 +127,20 @@ def test_start_status_sse_manual_enrollment_and_graceful_stop(managed_workspace)
             assert blocked["snapshot"]["state"] == "unknown"
             assert blocked["hard_rule"] == "person_stale"
             assert (await client.get("/state")).json()["state"]["perception"] is None
-            assert (await client.post("/dashboard/perception/enroll")).json() == {
-                "reachable": True, "ok": True, "error": None,
-            }
+            accepted = (await client.post("/dashboard/perception/enroll")).json()
+            assert accepted == {"reachable": True, "ok": True, "error": None, "enrollment_id": accepted["enrollment_id"]}
             running = await wait_for_status(client, "running")
             assert running["reason"] is None and running["restarts"] == 0
             assert running["calibration"] == "ready"
             async with asyncio.timeout(3):
                 async for event in subscribe(service, 0):
-                    if "event: perception_status\n" in event and '"status":"running"' in event:
-                        assert '"source_id":"camera:0"' in event
+                    if "event: enrollment_result\n" in event:
+                        terminal = json.loads(event.split("data: ", 1)[1])["data"]
+                        assert terminal["enrollment_id"] == accepted["enrollment_id"] and terminal["outcome"] == "saved"
                         break
+            status = (await client.get(STATUS)).json()
+            assert status["enrolled"] is True and status["enrollment"]["sample_count"] == 1
+            assert status["last_enrollment"]["enrollment_id"] == accepted["enrollment_id"]
 
             async def get_pause():
                 state = (await client.get("/state")).json()["state"]
@@ -146,14 +149,19 @@ def test_start_status_sse_manual_enrollment_and_graceful_stop(managed_workspace)
             await until(get_pause)
             first_process = service.perception.process
             await client.post("/dashboard/perception/restart")
-            await wait_for_status(client, "needs_enrollment")
+            restarted = await wait_for_status(client, "needs_enrollment")
+            assert restarted["last_enrollment"] == status["last_enrollment"]
             process = service.perception.process
             assert first_process.returncode == 0 and process is not first_process
         assert process.returncode == 0
         assert service.perception.status.status == "stopped"
+        assert len(attempts(managed_workspace)) == 2
+        async with managed_api("not_enrolled", db="enrollment.sqlite3") as (client, _):
+            restarted = await wait_for_status(client, "needs_enrollment")
+            assert not restarted["enrolled"] and restarted["last_enrollment"] is None
         log = (managed_workspace / "data/local/perception.log").read_text()
         assert "fake perception stdout" in log and "fake perception stderr" in log
-        assert len(attempts(managed_workspace)) == 2
+        assert len(attempts(managed_workspace)) == 3
 
     asyncio.run(run())
 
@@ -186,7 +194,11 @@ def test_human_exit_stops_restarts(managed_workspace, behavior, status, code):
             await service.perception.task
             assert result["last_exit_code"] == code and result["restarts"] == 0
             assert len(attempts(managed_workspace)) == 1
-            assert (await client.post("/dashboard/perception/enroll")).json()["error"] == "perception_unavailable"
+            first = (await client.post("/dashboard/perception/enroll")).json()
+            second = (await client.post("/dashboard/perception/enroll")).json()
+            assert first["error"] == second["error"] == "perception_unavailable"
+            assert not first["ok"] and not second["ok"] and first["enrollment_id"] != second["enrollment_id"]
+            assert all(event.kind != "enrollment_result" for event in service.store.events_after(0))
 
     asyncio.run(run())
 
@@ -222,7 +234,9 @@ def test_occupied_port_and_disabled_flag_do_not_start_child(managed_workspace, m
             health = (await client.get("/health")).json()
             assert not disabled["managed"] and health["slots"]["personal"]["source"] == "disabled"
             assert health["perception_status"] == "disabled"
-            assert (await client.post("/dashboard/perception/restart")).json() == disabled
+            assert (await client.post("/dashboard/perception/restart")).json() == {
+                key: value for key, value in disabled.items() if key not in ("epoch", "server_now_ms")
+            }
             assert (await client.get("/state")).json()["state"]["state"] == "unknown"
 
     with bind_local_port() as sock:

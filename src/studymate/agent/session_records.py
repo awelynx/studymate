@@ -1,13 +1,16 @@
 from collections import defaultdict, deque
+from collections.abc import Callable
 from datetime import datetime, timezone
 from importlib.resources import files
 import json
+import re
 from statistics import fmean
 
-from .action_types import ACTION_FIELDS, ACTION_JSON
+from .action_types import ACTION_FIELDS, ACTION_JSON, decode_outputs, output_columns
 from .config import STATES, Config, milliseconds, parse_config
 from .events import AUTO_AWAY, ENV, PERCEPTION, PERSON, SESSION, is_replay_signal, next_phase
-from .probe_options import probe_answers
+from .exploration import CHOICES, EXPLORATION, QUESTION
+from .probe_options import probe_answers, probe_report_en
 from .runtime import Agent
 from .service_store import ServiceStore
 from .service_types import (
@@ -17,25 +20,58 @@ from .service_types import (
 from .storage import encode
 
 PROMPT = files(__package__).joinpath("consolidation_prompt.txt").read_text(encoding="utf-8")
+SUMMARY_EN_MAX_WORDS = 30
+PROFILE_EN_MAX_CHARS = 90
+SENTENCE_END = re.compile(r"""[.!?]+["'”’)\]]*(?=\s|$)""")
+ABBREVIATION_END = re.compile(r"\b(?:(?i:Mr|Mrs|Ms|Dr|St|Prof|vs|e\.g|i\.e)\.|(?:[A-Z]\.)+)$")
+
+
+def word_count(text: str) -> int:
+    return len(text.split())
+
+
+def limit_english(text: str, limit: int, measure: Callable[[str], int] = len) -> str | None:
+    text = text.strip()
+    if measure(text) <= limit:
+        return text or None
+    last_end = 0
+    for match in SENTENCE_END.finditer(text):
+        prefix = text[:match.end()]
+        if measure(prefix) > limit:
+            break
+        if not ABBREVIATION_END.search(prefix):
+            last_end = match.end()
+    return text[:last_end] or None
 
 
 def decision_row(row) -> dict:
     result = dict(row)
     result["snapshot"] = json.loads(result["snapshot"])
     result.update(result["snapshot"].get("decision_diagnostics", {}))
+    if result.get("model_version") == "mvp" and result.get("probabilities") is not None:
+        result.setdefault("base_probabilities", result["probabilities"])
+        result.setdefault("personalized_probabilities", result["probabilities"])
     result["emitted"] = bool(result["emitted"])
     result["feedback_answered"] = result.get("feedback") is not None
+    choice = result.pop("exploration_choice")
+    if result["action"] == EXPLORATION:
+        result["exploration"] = {
+            "question": QUESTION, "options": [*CHOICES, "no"],
+            "response": {"accept": "yes", "wait": "no"}.get(result["feedback"]), "choice": choice,
+        }
     result["contains_simulated_data"] = result["snapshot"].get("contains_simulated_data", False)
     result["contains_replay_data"] = result["snapshot"].get("contains_replay_data", False)
+    result["config_profile"] = result["snapshot"].get("config_profile", "standard")
     result["actions"] = json.loads(result["actions"])
-    return result
+    return decode_outputs(result)
 
 
 DECISION_QUERY = (
     "SELECT d.*,o.output_id IS NOT NULL AS emitted,f.response AS feedback,f.ts_ms AS feedback_ts_ms,f.source AS feedback_source,"
-    "f.word_count AS feedback_word_count,f.speech_ms AS feedback_speech_ms,"
+    "f.word_count AS feedback_word_count,f.speech_ms AS feedback_speech_ms,f.exploration_choice,"
     f"(SELECT json_group_array({ACTION_JSON}) FROM "
-    f"(SELECT {ACTION_FIELDS} FROM hardware_actions WHERE decision_id=d.decision_id ORDER BY seq)) AS actions "
+    f"(SELECT {ACTION_FIELDS} FROM hardware_actions WHERE decision_id=d.decision_id ORDER BY seq)) AS actions,"
+    f"{output_columns('decision_id=d.decision_id')} "
     "FROM decisions d LEFT JOIN outputs o ON o.output_id=d.decision_id "
     "LEFT JOIN feedback f ON f.decision_id=d.decision_id AND f.response IN ('accept','wait')"
 )
@@ -152,7 +188,7 @@ def quality(
 
 def recompute(store: ServiceStore, session_id: str) -> SessionRecord:
     row = store.db.execute(
-        "SELECT s.*,m.mode,m.timezone,m.config_version,p.configuration,v.version FROM sessions s "
+        "SELECT s.*,m.mode,m.timezone,m.config_version,m.config_profile,p.configuration,v.version FROM sessions s "
         "JOIN session_metadata m USING(session_id) JOIN profile_versions v USING(session_id) "
         "JOIN profiles p ON p.version=m.config_version WHERE s.session_id=? AND s.ended_ms IS NOT NULL",
         (session_id,),
@@ -181,6 +217,7 @@ def recompute(store: ServiceStore, session_id: str) -> SessionRecord:
     proposals = [ProposalResult(
         proposal_id=item["proposal_id"], entry_id=item["entry_id"] if item["rejection"] is None else None,
         status="accepted" if item["rejection"] is None else "rejected", reason=item["rejection"],
+        action=item["applied_action"],
     ) for item in store.db.execute(
         "SELECT p.* FROM profile_proposals p JOIN session_profile_proposals sp USING(proposal_id) "
         "WHERE sp.session_id=? ORDER BY p.seq", (session_id,),
@@ -221,8 +258,10 @@ def recompute(store: ServiceStore, session_id: str) -> SessionRecord:
         time=time, environment=environment,
         decisions=decisions, probes=probes,
         summary=summary_record,
-        profile_proposals=proposals, config_version=row["config_version"], profile_version=row["version"],
+        profile_proposals=proposals, config_version=row["config_version"], config_profile=row["config_profile"],
+        profile_version=row["version"],
         quality=quality(store, config, session_id, events, start, end),
+        exploration_count=sum(item.action == EXPLORATION and item.emitted for item in decisions),
     )
 
 
@@ -233,19 +272,47 @@ def persist(store: ServiceStore, record: SessionRecord) -> None:
     )
 
 
-def template(record: SessionRecord) -> str:
-    emitted = [item for item in record.decisions if item.emitted]
-    actions = {"short_rest": "短休", "ventilate": "通风", "suggest_wrapup": "收尾", "selfcheck": "自查"}
-    recommendations = "、".join(dict.fromkeys(actions[item.variant or item.action] for item in emitted))
-    feedback = f"接受{sum(item.feedback == 'accept' for item in emitted)}次，暂缓{sum(item.feedback == 'wait' for item in emitted)}次"
-    suggestions = f"发出{len(emitted)}次建议（{recommendations}），{feedback}。" if emitted else "未发出建议。"
+def template(record: SessionRecord) -> tuple[str, str]:
+    emitted = [item for item in record.decisions if item.emitted and item.action != EXPLORATION]
+    actions = {
+        "short_rest": ("短休", "short break"),
+        "ventilate": ("通风", "ventilate"),
+        "suggest_wrapup": ("收尾", "wrap-up"),
+        "selfcheck": ("自查", "self-check"),
+    }
+    recommendations = dict.fromkeys(item.variant or item.action for item in emitted)
+    count = len(emitted)
+    accepted = sum(item.feedback == "accept" for item in emitted)
+    deferred = sum(item.feedback == "wait" for item in emitted)
+    suggestions = "未发出建议。"
+    suggestions_en = "No suggestions."
+    if emitted:
+        labels = "、".join(actions[action][0] for action in recommendations)
+        labels_en = ", ".join(actions[action][1] for action in recommendations)
+        suggestion_en = "suggestion" if count == 1 else "suggestions"
+        suggestions = f"发出{count}次建议（{labels}），接受{accepted}次，暂缓{deferred}次。"
+        suggestions_en = f"{count} {suggestion_en} ({labels_en}), {accepted} accepted, {deferred} deferred."
+    if record.exploration_count:
+        suggestions += f"探索提问{record.exploration_count}次。"
+        question_en = "question" if record.exploration_count == 1 else "questions"
+        suggestions_en += f" {record.exploration_count} exploration {question_en}."
     answered = [probe for probe in record.probes if probe.status == "answered"]
     self_report = "没有自评。"
+    self_report_en = "No self-check."
     if answered:
         latest = answered[-1]
         details = [f"{item['question']}→{item['answer']}" for item in probe_answers(latest)]
         self_report = f"自评已回答{len(answered)}次，最近一次为{'、'.join(details)}。"
-    return (
-        f"有效学习{record.time.effective_ms / 60000:.2f}分钟，休息{record.time.break_count}次。"
-        f"{suggestions}{self_report}"
-    )
+        check = "self-check" if len(answered) == 1 else "self-checks"
+        self_report_en = f"{len(answered)} {check} answered."
+        if details_en := probe_report_en(latest):
+            self_report_en += f" Latest reported {details_en}."
+    minutes = f"{record.time.effective_ms / 60_000:.2f}"
+    minutes_en = minutes.rstrip("0").rstrip(".")
+    minute_en = "minute" if minutes_en == "1" else "minutes"
+    breaks = record.time.break_count
+    break_en = "break" if breaks == 1 else "breaks"
+    chinese = f"有效学习{minutes}分钟，休息{breaks}次。{suggestions}{self_report}"
+    duration_en = f"Studied {minutes_en} {minute_en}, {breaks} {break_en}."
+    english = limit_english(f"{duration_en} {suggestions_en} {self_report_en}", SUMMARY_EN_MAX_WORDS, word_count)
+    return chinese, english or duration_en

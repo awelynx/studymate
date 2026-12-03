@@ -7,7 +7,7 @@ from types import SimpleNamespace
 
 import pytest
 
-from firmware.main import actuators
+from firmware.main import actuators, adxl345, oled_eyes
 
 
 @pytest.fixture
@@ -17,6 +17,7 @@ def hardware(monkeypatch):
                             ticks_diff=lambda left, right: left - right)
     monkeypatch.setattr(actuators, "time", clock)
     monkeypatch.setitem(sys.modules, "actuators", actuators)
+    monkeypatch.setitem(sys.modules, "oled_eyes", oled_eyes)
     from firmware.main import action_http
 
     monkeypatch.setattr(action_http, "time", clock)
@@ -95,7 +96,11 @@ def hardware(monkeypatch):
             return json.loads(self.output.split(b"\r\n\r\n", 1)[1])
 
     lcd = []
-    oled = SimpleNamespace(fill=lambda _: lcd.clear(), text=lambda line, *_: lcd.append(line), show=lambda: None)
+    icons = []
+    oled = SimpleNamespace(
+        fill=lambda _: lcd.clear(), text=lambda line, *_: lcd.append(line), show=lambda: None,
+        framebuf=SimpleNamespace(fill_rect=lambda *rect: icons.append(rect)),
+    )
     board = Board()
     controller = actuators.Actions(board, oled, int, PWM, Audio)
     readings = SimpleNamespace(payload=lambda: {"seq": 1, "status": "valid"})
@@ -109,13 +114,172 @@ def hardware(monkeypatch):
             now[0] += 5
 
     return SimpleNamespace(
-        controller=controller, lcd=lcd, pwm=PWM.instances, audio=Audio.instances, now=now,
+        controller=controller, http=http, lcd=lcd, icons=icons, pwm=PWM.instances, audio=Audio.instances, now=now,
         connect=lambda *chunks: (connections.append(sock := Socket(*chunks)), sock)[1], pump=pump,
     )
 
 
 def submit(controls, action_id, kind, params, expires_ms=30_000):
     return controls.submit(action_id, kind, params, expires_ms, actuators.time.ticks_ms())
+
+
+def test_adxl345_http_reports_signed_axes_and_recovers_after_disconnect(hardware):
+    enabled = True
+    writes = []
+
+    def read(address, register, size):
+        assert address == 0x53
+        if not enabled:
+            raise OSError("disconnected")
+        if register == 0 and size == 1:
+            return b"\xe5"
+        if register == adxl345.INT_SOURCE:
+            return b"\x00"
+        assert (register, size) == (0x32, 6)
+        return struct.pack("<hhh", -256, 128, 0)
+
+    bus = SimpleNamespace(readfrom_mem=read, writeto_mem=lambda *request: writes.append(request))
+    timestamps = iter((1234, 1239))
+    hardware.http.accelerometer = adxl345.Accelerometer(bus, lambda: next(timestamps))
+
+    def motion():
+        socket = hardware.connect(b"GET /motion HTTP/1.1\r\n\r\n")
+        hardware.pump()
+        return socket.json()
+
+    missing = {"device_ms": None, "age_ms": None, "data_origin": "real"}
+    assert motion() == {"status": "warming_up", **missing}
+    assert motion() == {"status": "valid", "axes_g": [-0.9984, 0.4992, 0],
+                        "device_ms": 1234, "age_ms": 5, "data_origin": "real"}
+    enabled = False
+    assert motion() == {"status": "unavailable", **missing}
+    enabled = True
+    assert motion() == {"status": "warming_up", **missing}
+    assert len(writes) == 16
+
+
+def test_expression_keeps_screen_until_playback_finishes(hardware):
+    controller = hardware.controller
+    calls = []
+    controller.eyes = SimpleNamespace(
+        start=lambda expression, now: calls.append((expression, now)),
+        step=lambda now: calls.append(("frame", now)),
+    )
+    invalid = submit(controller, "bad", "display", {"expression": "unknown"})
+    assert invalid["reason"] == "invalid_expression"
+    receipt = submit(controller, "eyes", "display", {"expression": "blink", "hold_s": 3})
+    assert receipt["result"] == "accepted" and controller.display_until == 3000
+    assert submit(controller, "eyes", "display", {"expression": "tired"}) == receipt
+    reading = hardware.connect(b"GET /reading HTTP/1.1\r\n\r\n")
+    hardware.pump()
+    assert reading.json()["status"] == "valid"
+    assert calls[:2] == [("blink", 0), ("frame", 0)]
+    hardware.now[0] = 3000
+    controller.step()
+    assert controller.display_until is None and controller.lookup("eyes")["result"] == "done"
+
+
+def test_combined_mode_icon_and_listening_resume(hardware):
+    controller = hardware.controller
+    assert submit(controller, "listen", "display", {"expression": "listening"})["result"] == "done"
+    assert controller.listening_shown and hardware.icons
+    assert submit(controller, "mode", "display", {
+        "expression": "buddy", "lines": ["Buddy mode"], "hold_s": 2,
+    })["result"] == "done"
+    assert hardware.lcd == ["Buddy mode"] and not controller.listening_shown
+    hardware.now[0] = 1999
+    controller.step()
+    assert hardware.lcd == ["Buddy mode"]
+    hardware.now[0] = 2000
+    controller.step()
+    assert controller.listening_shown and hardware.lcd == []
+    assert submit(controller, "clear", "display", {"expression": "listening", "hold_s": 0})["result"] == "done"
+    assert not controller.listening_shown
+
+
+def test_adxl345_tap_registers_queue_cursor_auth_and_actuator_guard(hardware):
+    registers = {}
+    source = 0
+
+    def read(_, register, __):
+        nonlocal source
+        if register == 0:
+            return b"\xe5"
+        flags, source = source, 0
+        return bytes((flags,))
+
+    bus = SimpleNamespace(readfrom_mem=read, writeto_mem=lambda _, register, data: registers.update({register: data}))
+    boot = "0123456789abcdef"
+    sensor = adxl345.Accelerometer(bus, lambda: hardware.now[0], boot)
+    controller = hardware.controller
+    hardware.http.accelerometer = sensor
+    controller.before_motion = lambda: sensor.step(hardware.now[0], True)
+
+    def sample(flags=0):
+        nonlocal source
+        source = flags
+        sensor.step(hardware.now[0], controller.tap_suppressed())
+
+    def request(path, headers=b"X-StudyMate-Token: fixture\r\n"):
+        socket = hardware.connect(b"GET " + path + b" HTTP/1.1\r\n" + headers + b"\r\n")
+        hardware.pump()
+        return socket
+
+    sample()
+    assert registers[0x1D] == bytes((adxl345.THRESH_TAP,))
+    assert registers[0x21] == bytes((adxl345.DUR, adxl345.LATENT, adxl345.WINDOW))
+    assert registers[0x2A] == bytes((adxl345.TAP_AXES,))
+    sample(adxl345.SINGLE_TAP)
+    hardware.now[0] = 50
+    sample(adxl345.SINGLE_TAP | adxl345.DOUBLE_TAP)
+    assert request(b"/taps", b"").json() == {"error": "unauthorized"}
+    assert request(b"/taps?after=-1").json() == {"error": "invalid_tap_query"}
+    assert request(b"/taps?after=1").json()["events"] == [{"seq": 2, "board_ms": 50, "kind": "double"}]
+    assert request(b"/taps?after=90&boot_id=0000000000000000").json()["boot_id"] == boot
+    assert len(request(b"/taps?after=90&boot_id=0000000000000000").json()["events"]) == 2
+
+    assert submit(controller, "moving", "gesture", {"name": "raise_hand", "hold_s": 0})["result"] == "accepted"
+    assert registers[0x2A] == b"\x00" and registers[0x2E] == b"\x00"
+    sample(adxl345.SINGLE_TAP)
+    controller.complete()
+    hardware.now[0] += 999
+    sample(adxl345.SINGLE_TAP)
+    assert controller.tap_suppressed() and sensor.seq == 2
+    hardware.now[0] += 1
+    sample(adxl345.SINGLE_TAP)  # Clear the latch before arming.
+    sample(adxl345.SINGLE_TAP)
+    assert sensor.seq == 3
+    assert submit(controller, "chime", "sound", {"name": "chime"})["result"] == "accepted"
+    sample(adxl345.DOUBLE_TAP)
+    assert controller.tap_suppressed() and sensor.seq == 3
+    controller.complete()
+    sample()
+    for _ in range(adxl345.EVENT_LIMIT + 2):
+        sample(adxl345.SINGLE_TAP)
+    events = request(b"/taps?after=0").json()["events"]
+    assert len(events) == adxl345.EVENT_LIMIT
+    assert [event["seq"] for event in events] == list(range(sensor.seq - adxl345.EVENT_LIMIT + 1, sensor.seq + 1))
+
+
+def test_missing_roboeyes_only_disables_legacy_animation(hardware, monkeypatch):
+    monkeypatch.setitem(sys.modules, "roboeyes", None)
+    controller = hardware.controller
+    assert submit(controller, "blink", "display", {"expression": "blink"})["reason"] == "expression_unavailable"
+    overlay = submit(controller, "overlay", "display", {"expression": "buddy", "lines": ["Buddy mode"]})
+    assert overlay["result"] == "done" and hardware.lcd == ["Buddy mode"]
+
+
+def test_expression_render_error_releases_display_and_keeps_http_running(hardware):
+    def fail_step(_now):
+        raise AttributeError("unsupported framebuffer method")
+
+    controller = hardware.controller
+    controller.eyes = SimpleNamespace(start=lambda *_: None, step=fail_step)
+    assert submit(controller, "eyes", "display", {"expression": "happy"})["result"] == "accepted"
+    request = hardware.connect(b"GET /reading HTTP/1.1\r\n\r\n")
+    hardware.pump()
+    assert controller.display_until is None and controller.lookup("eyes")["reason"] == "oled_write_failed"
+    assert request.json()["status"] == "valid"
 
 
 def test_display_gesture_deduplicates_and_deactivates_pwm(hardware):

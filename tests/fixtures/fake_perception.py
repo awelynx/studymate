@@ -48,16 +48,40 @@ def main():
         signal.signal(signal.SIGTERM, signal.SIG_IGN)
 
     enrolled = Event()
+    last_enrollment = None
     if args.behavior not in ("not_enrolled", "missing_calibration", "uncalibrated"):
         enrolled.set()
 
     class Control(BaseHTTPRequestHandler):
         def do_POST(self):
+            nonlocal last_enrollment
+            if self.path == "/control/enroll":
+                now_ms = time.time_ns() // 1_000_000
+                last_enrollment = {
+                    "enrollment_id": self.headers.get("X-StudyMate-Enrollment-Id"), "outcome": "saved",
+                    "at_ms": now_ms, "enrolled_ms": now_ms, "sample_count": 1,
+                }
+                enrolled.set()
             self.send_response(202 if self.path == "/control/enroll" else 404)
             self.send_header("Content-Length", "0")
             self.end_headers()
-            if self.path == "/control/enroll":
-                enrolled.set()
+
+        def do_GET(self):
+            attempt = last_enrollment
+            if attempt is not None and self.path == f"/control/enroll/{attempt['enrollment_id']}":
+                data = json.dumps({
+                    "attempt": attempt, "observed_ms": time.time_ns() // 1_000_000, "enrolled": True,
+                    "enrollment_reason": None, "enrollment": {
+                        "enrolled_ms": attempt["enrolled_ms"], "sample_count": attempt["sample_count"],
+                    },
+                }).encode()
+                self.send_response(200)
+                self.send_header("Content-Type", "application/json")
+                self.send_header("Content-Length", str(len(data)))
+                self.end_headers()
+                self.wfile.write(data)
+            else:
+                self.send_error(404)
 
         def log_message(self, *_):
             pass
@@ -83,6 +107,8 @@ def main():
                     {},
                 )
                 snapshot.update(source_id=args.source, source_kind="camera", enrolled=enrolled.is_set())
+                if last_enrollment is not None:
+                    snapshot["enrollment"] = {key: last_enrollment[key] for key in ("enrolled_ms", "sample_count")}
                 if missing:
                     snapshot["calibration"] = "missing"
                 if fallback:

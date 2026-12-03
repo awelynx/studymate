@@ -152,6 +152,11 @@ class CloudAudio(Audio):
 
 @asynccontextmanager
 async def cloud_api(board, monkeypatch, *, input_mode="audio", transcript=TRANSCRIPT, **options):
+    async def classify(*_):
+        return "none", "fixture"
+
+    monkeypatch.setattr("studymate.agent.voice_intents.IntentClassifier.classify", classify)
+    options.setdefault("voice_intent_model_dir", "missing")
     audio, outputs = CloudAudio(()), []
 
     async def prepare(self):

@@ -575,16 +575,26 @@ def test_camera_only_and_simulated_signals(board_http, monkeypatch):
     asyncio.run(run())
 
 
-def test_managed_camera_board_is_selectable_without_changing_default(tmp_path, monkeypatch):
+@pytest.mark.parametrize("selection, expected", [
+    ("camera:0", "camera:0"),
+    ("device-camera", "device-camera"),
+    ("http://study-camera.invalid:8080/stream", "device-camera"),
+    ("http:http://study-camera.invalid:8080/stream?ignored=yes", "device-camera"),
+    ("http://another-camera.invalid/live", "http:http://another-camera.invalid/live"),
+])
+def test_managed_camera_board_uses_local_relay(tmp_path, monkeypatch, selection, expected):
     from studymate.agent import perception_process
+    from studymate.agent.camera_relay import local_camera_url
 
     monkeypatch.chdir(tmp_path)
-    stream = "http://study-camera.local:8080/stream"
-    settings = ServiceSettings(perception_managed=True, environment_source="device")
-    supervisor = PerceptionSupervisor(settings, lambda: 1000, lambda _: None, camera_stream=stream)
+    upstream = "http://study-camera.invalid:8080/stream"
+    settings = ServiceSettings(perception_managed=True, environment_source="http", perception_source=selection)
+    stream = local_camera_url(settings.port)
+    supervisor = PerceptionSupervisor(settings, lambda: 1000, lambda _: None,
+                                      camera_stream=stream, camera_upstream=upstream)
 
     async def spawn(*args, **_options):
-        assert args[args.index("--source") + 1] == "camera:0"
+        assert args[args.index("--source") + 1] == expected
         file = args[args.index("--sources-config") + 1]
         with open(file, "rb") as source:
             assert tomllib.load(source)["sources"] == [{

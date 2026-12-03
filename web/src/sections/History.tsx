@@ -3,7 +3,8 @@ import { useCallback, useEffect, useState } from "react";
 import { api } from "../api/client";
 import type { SessionRecord } from "../api/types";
 import { describe, useStore } from "../store";
-import { Badge, Collapsible, Empty, ErrorLine, Id, JsonView, KeyValues, Loading, SimBadge, Time, ReplayDataBadge } from "../components/ui";
+import { Badge, Collapsible, DemoBadge, Empty, ErrorLine, Id, JsonView, KeyValues, Loading, SimBadge, Time, ReplayDataBadge } from "../components/ui";
+import { isDemoProfile } from "../lib/demo";
 import { STATE_LABELS, actionLabel, label } from "../lib/labels";
 import { duration, localDay } from "../lib/time";
 
@@ -53,6 +54,7 @@ export function History() {
                   <span className="spacer" />
                   {record.contains_simulated_data && <SimBadge title={`data_origin=${record.data_origin}`} />}
                   {record.contains_replay_data && <ReplayDataBadge />}
+                  {isDemoProfile(record.config_profile) && <DemoBadge />}
                   <Badge>{record.mode}</Badge>
                 </span>
                 <span className="record-line small muted">
@@ -91,6 +93,7 @@ export function RecordView({ record }: { record: SessionRecord }) {
         <h3>会话记录 <Id value={record.session_id} keep={16} /></h3>
         {record.contains_simulated_data && <SimBadge title={`含模拟数据（data_origin=${record.data_origin}）`} />}
         {record.contains_replay_data && <ReplayDataBadge />}
+        {isDemoProfile(record.config_profile) && <DemoBadge />}
       </header>
       <section className="detail-block">
         <h4>小结</h4>
@@ -145,7 +148,7 @@ export function RecordView({ record }: { record: SessionRecord }) {
               {record.decisions.map((d) => (
                 <tr key={d.decision_id}>
                   <td><Time ms={d.ts_ms} /></td>
-                  <td>{actionLabel(d.action, d.variant)}{d.contains_replay_data && <> <ReplayDataBadge /></>}</td>
+                  <td>{actionLabel(d.action, d.variant)}{d.contains_replay_data && <> <ReplayDataBadge /></>}{isDemoProfile(d.config_profile) && <> <DemoBadge /></>}</td>
                   <td>{d.emitted ? "是" : "否"}</td>
                   <td className="mono-soft">{d.feedback ?? "—"}{d.feedback && feedbackSourceLabel(d.feedback_source) && <span className="muted"> · {feedbackSourceLabel(d.feedback_source)}</span>}</td>
                   <td className="ellipsis" title={d.reason}>{d.reason}</td>

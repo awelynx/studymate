@@ -9,6 +9,7 @@ import warnings
 from .clock import unix_ms
 from .config import STATES
 from .events import FEEDBACK, PERCEPTION, PROBE, SESSION, next_phase, validate_event
+from .exploration import CHOICES, EXPLORATION
 from .probe_options import ACTIVITIES, ENERGIES, SUITABILITIES
 
 SCHEMA = """
@@ -269,17 +270,31 @@ class Store:
 
     def add_feedback(
         self, response: str, now: int, *, decision_id=None, correct_state=None, source="panel",
-        word_count=None, speech_ms=None,
+        word_count=None, speech_ms=None, exploration_choice=None,
     ) -> str:
         with self.transaction():
+            if exploration_choice is not None and (
+                exploration_choice not in CHOICES or response != "accept" or source != "panel"
+            ):
+                raise ValueError("invalid exploration choice")
             if response in ("accept", "wait"):
                 row = self.db.execute(
-                    "SELECT d.session_id FROM decisions d JOIN outputs o ON d.decision_id=o.output_id "
+                    "SELECT d.session_id,d.action FROM decisions d JOIN outputs o ON d.decision_id=o.output_id "
                     "WHERE o.output_id=?", (decision_id,),
                 ).fetchone()
                 if row is None:
                     raise ValueError("feedback needs an emitted decision ID")
-                if self.db.execute("SELECT 1 FROM feedback WHERE decision_id=?", (decision_id,)).fetchone():
+                existing = self.db.execute(
+                    "SELECT feedback_id,response FROM feedback WHERE decision_id=?", (decision_id,),
+                ).fetchone()
+                if exploration_choice is not None and row["action"] != EXPLORATION:
+                    raise ValueError("decision is not an exploration question")
+                if existing:
+                    if exploration_choice is not None and existing["response"] == "accept" and self.db.execute(
+                        "UPDATE feedback SET exploration_choice=? WHERE feedback_id=? AND exploration_choice IS NULL",
+                        (exploration_choice, existing["feedback_id"]),
+                    ).rowcount:
+                        return existing["feedback_id"]
                     raise ValueError("this decision already has feedback")
             elif response == "state" and correct_state in STATES:
                 row = self.db.execute("SELECT session_id FROM sessions WHERE ended_ms IS NULL").fetchone()
@@ -294,6 +309,9 @@ class Store:
                 "word_count,speech_ms) VALUES(?,?,?,?,?,?,?,?,?)",
                 (event_id, session_id, decision_id, now, response, correct_state, source, word_count, speech_ms),
             )
+            if exploration_choice is not None:
+                self.db.execute("UPDATE feedback SET exploration_choice=? WHERE feedback_id=?",
+                                (exploration_choice, event_id))
             metrics = {"word_count": word_count, "speech_ms": speech_ms} if source == "voice" else {}
             self.insert_event(self.internal_event(
                 FEEDBACK, event_id, session_id, now, response=response,
@@ -303,7 +321,7 @@ class Store:
 
     def answer_probe(
         self, probe_id: str, now: int, *, activity: str | None = None, energy: str | None = None,
-        suitability: str | None = None,
+        suitability: str | None = None, adapter_snapshot: dict | None = None,
     ) -> None:
         answers = (activity, energy, suitability)
         for answer, options in zip(answers, (ACTIVITIES, ENERGIES, SUITABILITIES), strict=True):
@@ -322,6 +340,8 @@ class Store:
                 "WHERE probe_id=?",
                 ("skipped" if skipped else "answered", now, suitable, energy, activity, suitability, probe_id),
             )
+            if suitable is not None and adapter_snapshot is not None:
+                self.db.execute("INSERT INTO adapter_probe_snapshots VALUES(?,?)", (probe_id, encode(adapter_snapshot)))
             self.insert_event(self.internal_event(
                 PROBE, probe_id, row["session_id"], now, activity=activity, suitability=suitability,
                 energy=energy, skipped=skipped,

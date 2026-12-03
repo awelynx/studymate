@@ -562,6 +562,8 @@ export function voiceRounds(events: StreamEvent[]): Map<string, VoiceRound> {
   for (const event of events) {
     if (event.kind !== "voice_turn") continue;
     const data = obj(event.data);
+    // Continuous conversation rounds are shown by the conversation view.
+    if (data.trigger === "conversation") continue;
     const id = str(data.voice_turn_id);
     const phase = str(data.phase);
     if (!id || !phase) continue;

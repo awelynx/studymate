@@ -5,6 +5,7 @@ from array import array
 from contextlib import closing, contextmanager
 from hashlib import sha256
 import json
+from importlib.resources import files
 import os
 from pathlib import Path
 import re
@@ -33,23 +34,36 @@ SELFTEST_PHRASES = (("okay, sure", "accept"), ("not now, later", "wait"))
 PCM_BYTES_PER_SECOND = 16_000 * 2 * 2
 MAX_BYTES = 9 * PCM_BYTES_PER_SECOND
 SYNTHESIS = {"model": "omnivoice", "language": "en", "response_format": "wav"}
+KOKORO_VOICE = "af_heart"
 REPLIES = {
     "accept": "Okay, enjoy your break.",
-    "ventilate_accept": "Thanks. Fresh air helps.",
-    "wait": "No problem. I'll check back later.",
+    "ventilate_accept": "Thanks. I'll let you know when the air is fresh.",
+    "wait": "Okay. I'll check back later.",
     "unknown": "Sorry, I didn't catch that.",
 }
+BUDDY_MODE_PHRASES = tuple(
+    line for line in files(__package__).joinpath("buddy_mode_phrases.txt").read_text(encoding="utf-8").splitlines()
+    if line
+)
 
 
 def phrases(settings):
     # Manual test groups can still use the factory short-rest wording.
     texts = [group.voice for group in settings.action_map.values()]
-    texts.extend((default_action_map()["short_rest"].voice, *REPLIES.values()))
+    texts.extend((default_action_map()["short_rest"].voice, *REPLIES.values(), *BUDDY_MODE_PHRASES))
     return tuple(dict.fromkeys(text for text in texts if text))
 
 
 def digest(data):
     return sha256(data).hexdigest()
+
+
+def speech_payload(voice_id, text, steps, words_per_second):
+    payload = {**SYNTHESIS, "voice": voice_id, "input": text, "num_step": steps}
+    if words_per_second is not None:
+        duration = len(text.split()) / words_per_second
+        payload["duration"] = round(min(8.0, max(1.0, duration)), 2)
+    return payload
 
 
 def samples_from_pcm(data):
@@ -70,8 +84,8 @@ def scale_pcm(data, volume):
     return samples.tobytes()
 
 
-def validate_pcm(data):
-    if not data or len(data) > MAX_BYTES or len(data) % 4:
+def validate_pcm(data, *, max_bytes=MAX_BYTES):
+    if not data or (max_bytes is not None and len(data) > max_bytes) or len(data) % 4:
         raise ValueError("voice clip must be between 0 and 9 seconds of board PCM")
     samples = samples_from_pcm(data)
     lo, hi = min(samples), max(samples)
@@ -105,10 +119,17 @@ def _write(path, data):
 
 
 class VoiceCache:
-    def __init__(self, name, path=None, *, provider="voicestudio"):
+    def __init__(self, name, path=None, *, provider="voicestudio", words_per_second=None):
         self.name = name
         self.path = path if path is not None else CACHE
         self.provider = provider
+        self.words_per_second = words_per_second
+
+    def synthesis_profile(self):
+        profile = synthesis_profile(self.provider)
+        if self.words_per_second is not None:
+            profile = {**profile, "words_per_second": self.words_per_second}
+        return profile
 
     def manifest(self):
         try:
@@ -131,7 +152,7 @@ class VoiceCache:
             synthesis = {key: value for key, value in clip["synthesis"].items() if key != "num_step"}
             if (clip["text"] != text or clip["text_sha256"] != text_hash
                     or clip["voice_sha256"] != manifest["voice_sha256"]
-                    or synthesis != synthesis_profile(self.provider)):
+                    or synthesis != self.synthesis_profile()):
                 return None
             name = clip["pcm_sha256"]
             if not re.fullmatch(r"[0-9a-f]{64}", name):
@@ -144,12 +165,32 @@ class VoiceCache:
             return None
         return pcm
 
+    def remember(self, text, pcm, voice_hash, steps, elapsed):
+        duration = validate_pcm(pcm)
+        pcm_hash, text_hash = digest(pcm), digest(text.encode())
+        manifest = self.manifest()
+        if not manifest or manifest["voice_sha256"] != voice_hash:
+            manifest = {"version": 1, "provider": self.provider, "voice": self.name,
+                        "voice_sha256": voice_hash, "clips": {}}
+        synthesis = self.synthesis_profile()
+        if steps is not None:
+            synthesis = {**synthesis, "num_step": steps}
+        manifest["clips"][text_hash] = {
+            "text": text, "text_sha256": text_hash, "voice": self.name, "voice_sha256": voice_hash,
+            "pcm_sha256": pcm_hash, "synthesis": synthesis, "duration_s": duration, "synthesis_s": elapsed,
+        }
+        self.path.mkdir(parents=True, exist_ok=True)
+        _write(self.path / (pcm_hash + ".pcm"), pcm)
+        _write(self.path / "manifest.json", json.dumps(manifest, ensure_ascii=False, indent=2).encode())
+
 
 def synthesis_profile(provider):
     if provider == "openai":
         from .voice_realtime import DEFAULT_MODEL
 
         return {"model": DEFAULT_MODEL, "language": "en", "response_format": "pcm"}
+    if provider == "kokoro":
+        return {"model": "kokoro-v1.0", "language": "en-us", "response_format": "wav"}
     return SYNTHESIS
 
 
@@ -157,10 +198,15 @@ def configured_cache(settings, provider=None, *, build=False):
     provider = provider or settings.voice_provider
     if provider == "openai":
         return VoiceCache(settings.voice_realtime_voice, CACHE / provider / settings.voice_realtime_voice, provider=provider)
+    if provider == "kokoro":
+        name = settings.voice_kokoro_voice
+        key = name if name == KOKORO_VOICE else digest(name.encode())
+        return VoiceCache(name, CACHE / provider / key, provider=provider)
     name = settings.voice_name
     path = CACHE / provider / digest(name.encode())
-    selected = VoiceCache(name, path)
-    if not build and selected.manifest() is None:
+    rate = settings.voice_voicestudio_words_per_second
+    selected = VoiceCache(name, path, words_per_second=rate)
+    if not build and rate is None and selected.manifest() is None:
         return VoiceCache(name)
     return selected
 
@@ -201,10 +247,8 @@ class VoiceStudio:
                 content[key] = digest(audio.read_bytes())
         return digest(json.dumps(content, sort_keys=True).encode())
 
-    def synthesize(self, voice_id, text, *, steps=16):
-        response = self.client.post("/v1/audio/speech", json={
-            **SYNTHESIS, "voice": voice_id, "input": text, "num_step": steps,
-        })
+    def synthesize(self, voice_id, text, *, steps=16, words_per_second=None):
+        response = self.client.post("/v1/audio/speech", json=speech_payload(voice_id, text, steps, words_per_second))
         response.raise_for_status()
         return response.content
 
@@ -286,7 +330,9 @@ def _build_clips(cache, texts, studio, steps):
     prior = cache.manifest()
     manifest = {"version": 1, "provider": cache.provider, "voice": cache.name, "voice_sha256": voice_hash, "clips": {}}
     result = []
-    synthesis = {**SYNTHESIS, "num_step": steps}
+    synthesis = cache.synthesis_profile()
+    if steps is not None:
+        synthesis = {**synthesis, "num_step": steps}
     for text in texts:
         text_hash = digest(text.encode())
         reused = (prior is not None and prior["voice_sha256"] == voice_hash and cache.read(text, prior) is not None
@@ -295,7 +341,12 @@ def _build_clips(cache, texts, studio, steps):
             clip = prior["clips"][text_hash]
         else:
             start = time.monotonic()
-            wav = studio.synthesize(voice_id, text, steps=steps)
+            options = {"steps": steps}
+            if cache.words_per_second is not None:
+                options["words_per_second"] = cache.words_per_second
+            if cache.provider == "kokoro" and cache.name.startswith(("bf_", "bm_")):
+                options["british"] = True
+            wav = studio.synthesize(voice_id, text, **options)
             synthesis_s = time.monotonic() - start
             pcm = convert_wav(wav)
             duration_s = validate_pcm(pcm)
@@ -360,8 +411,14 @@ def build(settings, *, provider=None, cache=None, backend=local_voice_studio):
     cache = cache if cache is not None else configured_cache(settings, provider, build=True)
     if provider == "openai":
         return asyncio.run(build_openai(cache, tuple(dict.fromkeys((*phrases(settings), *DIALOGUE_CLIPS)))))
+    if provider == "kokoro":
+        from .voice_kokoro import KokoroStudio
+
+        studio = KokoroStudio(settings.voice_kokoro_model_dir)
+        dialogue = VoiceCache(cache.name, cache.path / "dialogue", provider=provider)
+        return _build_clips(cache, phrases(settings), studio, None) + _build_clips(dialogue, DIALOGUE_CLIPS, studio, None)
     tests = VoiceCache(SELFTEST_VOICE, cache.path / "selftest")
-    dialogue = VoiceCache(settings.voice_name, cache.path / "dialogue")
+    dialogue = VoiceCache(settings.voice_name, cache.path / "dialogue", words_per_second=cache.words_per_second)
     try:
         with backend() as studio:
             return _build_clips(cache, phrases(settings), studio, settings.voice_steps) + _build_clips(

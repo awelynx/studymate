@@ -49,6 +49,17 @@ describe("lock state machine", () => {
     expect(canTrigger(state, T + 3500)).toBe(true);
   });
 
+  it("extends cooldown for a late 429 without restarting auto-lock or shortening an existing wait", () => {
+    const open = lockReducer(lockedState(), { type: "unlock", now: T });
+    const local = lockReducer(open, { type: "finish", now: T + 10_000, cooldownMs: 3000 });
+    expect(lockReducer(local, { type: "extend-cooldown", now: T + 10_500, cooldownMs: 500 })).toBe(local);
+    const late = lockReducer(local, { type: "extend-cooldown", now: T + 14_000, cooldownMs: 2400 });
+    expect(cooldownLeftMs(late, T + 14_000)).toBe(2400);
+    expect(canTrigger(late, T + 16_399)).toBe(false);
+    expect(canTrigger(late, T + 16_400)).toBe(true);
+    expect(late.lastActivity).toBe(local.lastActivity);
+  });
+
   it("an explicit lock (switch, page hidden, page left, board gone) locks at once", () => {
     const open = lockReducer(lockedState(), { type: "unlock", now: T });
     expect(lockReducer(open, { type: "lock" }).unlocked).toBe(false);

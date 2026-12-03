@@ -12,10 +12,15 @@ import re
 import socket
 import sys
 from tempfile import NamedTemporaryFile
+from uuid import uuid4
+
+import httpx
+from pydantic import ValidationError
 
 from .devices import CAMERA_SOURCE_ID
 from .events import PERCEPTION, validate_event
-from .service_types import PerceptionStatus
+from .service_types import EnrollmentAttempt, EnrollmentResult, PendingEnrollment, PerceptionEnrollment, PerceptionStatus
+from .video_control import EnrollmentRequest, EnrollmentState, VideoControl
 
 
 LOG = logging.getLogger(__name__)
@@ -23,6 +28,7 @@ RETRY_SECONDS = (1, 2, 5)
 FAILURE_WINDOW_SECONDS = 60
 FAILURE_LIMIT = 5
 SNAPSHOT_MS = 3000
+ENROLLMENT_RESULT_TIMEOUT_S = 12  # Includes the child's 10-second sampling window and control traffic.
 SHUTDOWN_SECONDS = 5
 LOG_BYTES = 1 << 20
 LOG_FILES = 3
@@ -72,12 +78,16 @@ class ChildLog:
 
 
 class PerceptionSupervisor:
-    def __init__(self, settings, clock, publish, *, command=None, camera_stream=None):
+    def __init__(self, settings, clock, publish, *, publish_enrollment=lambda _: None,
+                 command=None, camera_stream=None, camera_upstream=None):
         self.settings = settings
         self.clock = clock
         self.publish = publish
+        self.publish_enrollment = publish_enrollment
+        self.video = VideoControl(settings.perception_control_port, switch_timeout=settings.video_source_switch_timeout_seconds)
         self.command = command or (sys.executable, "-u", "-m", "perception.main")
         self.camera_stream = camera_stream
+        self.camera_upstream = camera_upstream
         self.path = Path(settings.perception_file) if settings.perception_managed else None
         self.log = ChildLog(Path("data/local/perception.log"))
         self.process = None
@@ -86,6 +96,11 @@ class PerceptionSupervisor:
         self.lock = asyncio.Lock()
         self.failures = deque()
         self.latest_event = None
+        self.enrollment_id = None
+        self.pending_enrollment = None
+        self.enrollment_task = None
+        self.enrollment_observation = None
+        self.last_enrollment = None
         self.status = PerceptionStatus(
             managed=settings.perception_managed,
             status="stopped" if settings.perception_managed else "disabled",
@@ -95,18 +110,32 @@ class PerceptionSupervisor:
         )
 
     def configured_source_id(self):
-        source = self.settings.perception_source
+        source = self.configured_source()
         return source if SOURCE_ID.fullmatch(source) else None
 
-    def update(self, status, reason=None, **fields):
-        current = self.status.model_copy(update={"status": status, "reason": reason, **fields})
+    def configured_source(self):
+        source = self.settings.perception_source
+        address = source.removeprefix("http:") if source.startswith(("http:http://", "http:https://")) else source
+        if self.camera_upstream and self.camera_stream and address.startswith(("http://", "https://")):
+            try:
+                url = httpx.URL(address)
+                board = httpx.URL(self.camera_upstream)
+            except httpx.InvalidURL:
+                return source
+            if url.copy_with(query=None, fragment=None) == board.copy_with(query=None, fragment=None):
+                return CAMERA_SOURCE_ID
+        return source
+
+    def update(self, status, reason=None, *, enrolled=False, enrollment=None, **fields):
+        current = self.status.model_copy(update={
+            "status": status, "reason": reason, "enrolled": enrolled,
+            "enrollment": enrollment if enrolled else None, "last_enrollment": self.last_enrollment,
+            "pending_enrollment": self.pending_enrollment, **fields,
+        })
         mismatch_hint = "当前视频源与校准来源不同。可切回原视频源，或用当前视频源重新校准。"
         fallback_hint = "未做个人校准，当前只按是否在座和键鼠活动判断，分不出看纸和暂停。"
         if status == "needs_enrollment":
-            hint = (
-                "请面对摄像头并运行 "
-                f"curl -X POST http://127.0.0.1:{self.settings.perception_port}/control/enroll"
-            )
+            hint = "请面对摄像头并在面板登记本人。"
             if current.calibration == "source_mismatch":
                 hint += "。 " + mismatch_hint
             elif current.calibration == "fallback":
@@ -140,9 +169,85 @@ class PerceptionSupervisor:
             self.update("starting", "awaiting_snapshot", calibration=None)
             self.task = asyncio.create_task(self.run())
 
+    async def enroll(self):
+        if self.pending_enrollment is not None:
+            return EnrollmentRequest(enrollment_id=self.pending_enrollment.enrollment_id, reachable=True, error="source_busy")
+        enrollment_id = uuid4().hex
+        if self.lock.locked():
+            return EnrollmentRequest(enrollment_id=enrollment_id, reachable=False, error="perception_unavailable")
+        async with self.lock:
+            if self.pending_enrollment is not None:
+                return EnrollmentRequest(enrollment_id=self.pending_enrollment.enrollment_id, reachable=True, error="source_busy")
+            self.pending_enrollment = PendingEnrollment(enrollment_id=enrollment_id, started_ms=self.clock())
+            try:
+                self.publish_enrollment_status()
+                response = await self.video.enroll(enrollment_id)
+                if response.ok:
+                    self.enrollment_id = enrollment_id
+                    self.enrollment_task = asyncio.create_task(self.collect_enrollment(enrollment_id))
+                elif response.error == "enroll_timeout":
+                    await self.video.enrollment_result(enrollment_id, cancel=True)
+                return response
+            finally:
+                if self.enrollment_id is None:
+                    self.pending_enrollment = None
+                    self.publish_enrollment_status()
+
+    async def clear_enrollment(self):
+        async with self.lock:
+            response = await self.video.clear_enrollment()
+            if response.ok:
+                self.enrollment_observation = EnrollmentState(
+                    observed_ms=self.clock(), enrolled=False, enrollment=None, enrollment_reason="not_enrolled",
+                )
+                if (enrollment_id := self.enrollment_id) is not None:
+                    observation = await self.video.enrollment_result(enrollment_id)
+                    if observation is not None:
+                        self.finish_enrollment(observation.attempt, observation)
+                self.refresh(self.clock())
+            return response
+
+    async def collect_enrollment(self, enrollment_id):
+        loop = asyncio.get_running_loop()
+        deadline = loop.time() + ENROLLMENT_RESULT_TIMEOUT_S
+        while self.enrollment_id == enrollment_id and loop.time() < deadline:
+            observation = await self.video.enrollment_result(enrollment_id)
+            if observation is not None:
+                self.finish_enrollment(observation.attempt, observation)
+                return
+            await asyncio.sleep(0.1)
+        if self.enrollment_id == enrollment_id:
+            await self.cancel_enrollment(enrollment_id)
+
+    async def cancel_enrollment(self, enrollment_id):
+        observation = await self.video.enrollment_result(enrollment_id, cancel=True)
+        if observation is not None:
+            self.finish_enrollment(observation.attempt, observation)
+        else:
+            self.finish_enrollment(EnrollmentResult(enrollment_id=enrollment_id, outcome="cancelled", at_ms=self.clock()))
+
+    def finish_enrollment(self, result, observation=None):
+        if self.enrollment_id != result.enrollment_id:
+            return
+        self.enrollment_id = None
+        self.pending_enrollment = None
+        self.last_enrollment = EnrollmentAttempt(
+            enrollment_id=result.enrollment_id, outcome=result.outcome, at_ms=result.at_ms,
+        )
+        if observation is not None and (self.enrollment_observation is None
+                                        or observation.observed_ms > self.enrollment_observation.observed_ms):
+            self.enrollment_observation = observation
+        self.publish_enrollment_status()
+        self.publish_enrollment(result)
+
+    def publish_enrollment_status(self):
+        self.refresh(self.clock())
+        if (self.status.last_enrollment, self.status.pending_enrollment) != (self.last_enrollment, self.pending_enrollment):
+            self.update(self.status.status, self.status.reason, enrolled=self.status.enrolled, enrollment=self.status.enrollment)
+
     async def stop(self):
         async with self.lock:
-            await self.stop_process()
+            await self.stop_process(report_enrollment=False)
 
     async def restart(self):
         async with self.lock:
@@ -154,7 +259,19 @@ class PerceptionSupervisor:
                 self.start()
             return self.status
 
-    async def stop_process(self):
+    async def stop_process(self, *, report_enrollment=True):
+        if (enrollment_id := self.enrollment_id) is not None:
+            if report_enrollment:
+                await self.cancel_enrollment(enrollment_id)
+            else:
+                self.enrollment_id = None
+                self.pending_enrollment = None
+                self.publish_enrollment_status()
+                await self.video.enrollment_result(enrollment_id, cancel=True)
+        if self.enrollment_task is not None:
+            self.enrollment_task.cancel()
+            await asyncio.gather(self.enrollment_task, return_exceptions=True)
+            self.enrollment_task = None
         if self.task is not None:
             self.stop_requested.set()
             try:
@@ -177,26 +294,41 @@ class PerceptionSupervisor:
             event = None
         if event is not None and (self.latest_event is None or event["ts_ms"] >= self.latest_event["ts_ms"]):
             self.latest_event = event
-        if not self.fresh(now):
-            self.update("starting", "awaiting_snapshot" if self.latest_event is None else "snapshot_stale")
+        fresh = self.fresh(now)
+        snapshot = self.latest_event["snapshot"] if fresh else {}
+        observation = self.enrollment_observation
+        if (observation is not None and 0 <= now - observation.observed_ms <= SNAPSHOT_MS
+                and (not fresh or observation.observed_ms >= self.latest_event["ts_ms"])):
+            snapshot = {**snapshot, **observation.model_dump(exclude={"attempt", "observed_ms"})}
+        if not snapshot:
+            self.update("starting", "awaiting_snapshot" if self.latest_event is None else "snapshot_stale",
+                        enrolled=self.status.enrolled, enrollment=self.status.enrollment)
             return None
-        snapshot = self.latest_event["snapshot"]
         source = snapshot.get("source_id")
         source_id = source if isinstance(source, str) and SOURCE_ID.fullmatch(source) else self.status.source_id
-        calibration = snapshot.get("calibration")
-        if calibration not in ("ready", "missing", "source_mismatch", "fallback"):
+        calibration = snapshot.get("calibration", self.status.calibration if not fresh else None)
+        if fresh and calibration not in ("ready", "missing", "source_mismatch", "fallback"):
             if snapshot.get("reason") == "needs_calibration":
                 calibration = "missing"
             else:
                 calibration = "source_mismatch" if snapshot.get("calibration_source_mismatch") is True else "ready"
-        if calibration == "missing":
-            self.update("running", "needs_calibration", source_id=source_id, calibration=calibration)
-            return self.latest_event
-        if snapshot.get("enrolled") is not True:
-            self.update("needs_enrollment", "not_enrolled", source_id=source_id, calibration=calibration)
+        enrollment_reason = snapshot.get("enrollment_reason")
+        if enrollment_reason not in ("not_enrolled", "enrollment_model_mismatch", "enrollment_load_failed",
+                                     "enrollment_save_failed"):
+            enrollment_reason = None
+        enrolled = snapshot.get("enrolled") is True
+        if not enrolled and (enrollment_reason is not None or calibration != "missing"):
+            self.update("needs_enrollment", enrollment_reason or "not_enrolled", source_id=source_id, calibration=calibration)
             return None
-        self.update("running", source_id=source_id, calibration=calibration)
-        return self.latest_event
+        enrollment = None
+        if enrolled and snapshot.get("enrollment") is not None:
+            with suppress(ValidationError):
+                enrollment = PerceptionEnrollment.model_validate(snapshot["enrollment"])
+        if calibration == "missing":
+            enrollment_reason = enrollment_reason or "needs_calibration"
+        self.update("running", enrollment_reason, source_id=source_id, calibration=calibration,
+                    enrolled=enrolled, enrollment=enrollment)
+        return self.latest_event if fresh else None
 
     def fresh(self, now):
         return self.latest_event is not None and 0 <= now - self.latest_event["ts_ms"] <= SNAPSHOT_MS
@@ -207,7 +339,7 @@ class PerceptionSupervisor:
         self.log.path.parent.mkdir(parents=True, exist_ok=True)
         self.path.unlink(missing_ok=True)
         started = self.clock()
-        source = self.settings.perception_source
+        source = self.configured_source()
         if source.startswith(("http://", "https://")):
             source = f"http:{source}"
         sources_args = []
@@ -244,6 +376,9 @@ class PerceptionSupervisor:
         code = await exited
         await drain
         self.process = None
+        self.enrollment_observation = None
+        if (enrollment_id := self.enrollment_id) is not None:
+            self.finish_enrollment(EnrollmentResult(enrollment_id=enrollment_id, outcome="cancelled", at_ms=self.clock()))
         return code
 
     async def run(self):

@@ -13,9 +13,10 @@ import numpy as np
 from perception.camera import Camera
 from perception.classifier import ActivityClassifier
 from perception.computer_activity import ComputerActivityMonitor
+from perception.enrollment import DEFAULT_ENROLLMENT_PATH, EnrollmentControl, EnrollmentStore
 from perception.evaluate import EvaluationRecorder
 from perception.expression import ExpressionDetector
-from perception.identity import TargetVerifier
+from perception.identity import SFACE_MODEL_NAME, SFACE_MODEL_VERSION, TargetVerifier
 from perception.interface import STATE_PATH_ENV, StatePublisher
 from perception.local_preview import LocalPerceptionServer
 from perception.managed import is_managed
@@ -262,6 +263,9 @@ def main(argv=None):
     source_controls = SourceControls(args.sources, video)
     detector = VisionDetector(num_poses=3)
     verifier = TargetVerifier()
+    enrollment = EnrollmentControl(verifier, EnrollmentStore(
+        DEFAULT_ENROLLMENT_PATH, model_name=SFACE_MODEL_NAME, model_version=SFACE_MODEL_VERSION,
+    )) if managed else None
     tracker = TargetPoseTracker()
     extractor = FeatureExtractor()
     computer = None
@@ -302,6 +306,7 @@ def main(argv=None):
         if port is not None:
             server = LocalPerceptionServer(
                 port, preview=args.preview_port is not None, commands=commands, sources=source_controls,
+                enrollment=enrollment,
             )
             server.start()
         video.open()
@@ -321,7 +326,7 @@ def main(argv=None):
                 reason = video.offline_reason
                 if reason and (reason != last_offline or now - last_print >= 1):
                     publisher.publish_offline(
-                        reason, **source_fields, **({"enrolled": verifier.enrolled} if managed else {}),
+                        reason, **source_fields, **(enrollment.snapshot_fields() if enrollment else {}),
                     )
                     last_offline, last_print = reason, now
                 if not args.no_window and cv2.waitKey(1) & 0xFF == ord("q"):
@@ -338,6 +343,10 @@ def main(argv=None):
 
             # Face verification.
             faces = verifier.detect_faces(frame)
+            if enrollment is not None and enrollment.process(frame, faces):
+                reset_pipeline()
+                recorder.cancel()
+                last_print = float("-inf")
             identity = verifier.verify(frame, faces)
             expression_result = expression_detector.detect(frame, identity)
 
@@ -431,7 +440,7 @@ def main(argv=None):
                 )
                 state.update({
                     **source_fields,
-                    **({"enrolled": verifier.enrolled} if managed else {}),
+                    **(enrollment.snapshot_fields() if enrollment else {}),
                     "expression_valid": expression_result["expression_valid"],
                     "facial_expression": expression_result["facial_expression"],
                     "robot_expression_hint": (

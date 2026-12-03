@@ -11,15 +11,19 @@ from zoneinfo import ZoneInfo, ZoneInfoNotFoundError
 
 from pydantic import SecretStr, ValidationError
 
+from .action_types import InteractionMode, InteractionModeSource
 from .actions import Actions
-from .chat import Chat
+from .camera_relay import CameraRelay, local_camera_url
+from .chat import Chat, DialogueUnavailable
 from .clock import unix_ms
-from .config import load_config, milliseconds
+from .config import Config, load_config, milliseconds, override_config
+from .adapter_store import AdapterStore, local_hour
 from .decision_model import card_encoding, load_decision_model
 from .device_find import local_config, local_urls
 from .devices import Devices
 from .events import ENV, PERCEPTION, PERCEPTION_SOURCE, PERSON, SESSION, is_replay_signal, validate_event
-from .fast_decisions import DecisionEngine, FAST_TICK_MS, MIN_PAUSE_MS
+from .exploration import EXPLORATION, QUESTION, eligible
+from .fast_decisions import DecisionEngine, FAST_TICK_MS, MIN_PAUSE_MS, SUGGESTION_ACTIONS
 from .model import Model, ModelError
 from .perception_process import PerceptionSupervisor
 from .policy import Decision, defer_at_goal
@@ -28,17 +32,32 @@ from .profile import Profile
 from .runtime import Agent
 from .service_store import ServiceStore
 from .service_types import (
-    ConsolidationOutput, ConsolidationRecord, ConsolidationStatistics, DecisionRecord, Health, IngestResult, ServiceSettings,
-    SessionRecord, SessionResult, SlotHealth, Snapshot, SourceHealth, StartInput,
+    ConfigDifference, ConsolidationOutput, ConsolidationRecord, ConsolidationStatistics, DecisionRecord, Health, IngestResult,
+    InteractionModeChange, InteractionModeResult, ServiceSettings, TapEvent,
+    SessionRecord, SessionResult, SlotHealth, Snapshot, SourceHealth, StartInput, VoiceEffectStatus,
 )
-from .session_records import DECISION_QUERY, PROMPT, decision_row, persist, phase_intervals, recompute, template
+from .session_records import (
+    DECISION_QUERY, PROFILE_EN_MAX_CHARS, PROMPT, SUMMARY_EN_MAX_WORDS,
+    decision_row, limit_english, persist, phase_intervals, recompute, template, word_count,
+)
 from .sources import Simulator
 from .storage import encode
+from .taps import TapPoller
+from .voice_conversation import VoiceConversation
+from .voice_commands import VoiceCommands
 from .voice_input import Voice
 from .voice_dialogue import VoiceDialogue
+from .voice_effect import VoiceEffect
+from .voice_profiles import VoiceProfiles
 from .voice_wake import VoiceWake
 
 LOG = logging.getLogger(__name__)
+
+
+class ServiceVoice(Voice):
+    async def respond(self, decision_id, name, intent):
+        if name != EXPLORATION:
+            await super().respond(decision_id, name, intent)
 INPUT_SLOTS = {PERSON: "personal", PERCEPTION: "personal", ENV: "environment"}
 
 
@@ -54,6 +73,23 @@ def load_service_settings(path=None, **overrides) -> ServiceSettings:
         if isinstance(token, str):
             settings = settings.model_copy(update={"main_action_token": SecretStr(token)})
     return settings
+
+
+def demo_config_differences(settings: ServiceSettings, config: Config, standard: Config) -> list[ConfigDifference]:
+    if settings.config_profile != "demo":
+        return []
+    differences = []
+    for section in ("environment", "policy", "probes", "state"):
+        expected = vars(getattr(standard, section))
+        for key, demo in vars(getattr(config, section)).items():
+            if demo != expected[key]:
+                differences.append(ConfigDifference(key=f"agent.{section}.{key}", standard=expected[key], demo=demo))
+    standard_min = ServiceSettings.model_fields["consolidation_min_minutes"].default
+    if settings.consolidation_min_minutes != standard_min:
+        differences.append(ConfigDifference(
+            key="consolidation_min_minutes", standard=standard_min, demo=settings.consolidation_min_minutes,
+        ))
+    return sorted(differences, key=lambda item: item.key)
 
 
 def local_zone(configured: str | None) -> tuple[str, tzinfo]:
@@ -148,6 +184,16 @@ class ServiceAgent(Agent):
             and decision.variant == "ventilate"
         ):
             decision = Decision("silent", None, None, "环境读数缺失，暂停通风建议", "environment_missing")
+        if (self.mode == "live" and self.service.voice_conversation.active is not None
+                and decision.action in SUGGESTION_ACTIONS):
+            snapshot["deferred_suggestion"] = {"action": decision.action, "variant": decision.variant}
+            decision = Decision("deferred", None, None, "conversation_active", "conversation_active")
+        if self.service.voice_dialogue.active is None and eligible(
+            snapshot, at_ms, decision.action, metadata, self.service.settings.exploration_margin_threshold,
+            used=self.memory.session.exploration_count > 0, live=self.mode == "live",
+        ):
+            decision = Decision(EXPLORATION, None, None, "The model is unsure during a pause.", "active_exploration")
+            metadata["message"] = QUESTION
         return decision, metadata
 
     def should_record_decision(self, at_ms, snapshot, decision, metadata):
@@ -164,9 +210,16 @@ class ServiceAgent(Agent):
                 "ORDER BY ts_ms DESC LIMIT 1", (session.id, since_ms, at_ms),
             ).fetchone()
             if row:
-                audit = json.loads(row["snapshot"]).get("decision_diagnostics", {})
-                previous = (row["action"], row["variant"], audit.get("hard_rule"), audit.get("backend", "rules"))
-        current = (decision.action, decision.variant, metadata.get("hard_rule"), metadata["backend"])
+                saved = json.loads(row["snapshot"])
+                audit = saved.get("decision_diagnostics", {})
+                deferred = saved.get("deferred_suggestion", {})
+                previous = (row["action"], row["variant"], audit.get("hard_rule"), audit.get("backend", "rules"),
+                            audit.get("model_version"),
+                            deferred.get("action"), deferred.get("variant"))
+        deferred = snapshot.get("deferred_suggestion", {})
+        current = (decision.action, decision.variant, metadata.get("hard_rule"), metadata["backend"],
+                   metadata.get("model_version"),
+                   deferred.get("action"), deferred.get("variant"))
         session.last_pause_conclusion = current
         return current != previous
 
@@ -188,13 +241,23 @@ class ServiceAgent(Agent):
         session = self.memory.session
         note = self.db.execute("SELECT note FROM sessions WHERE session_id=?", (session_id,)).fetchone()[0]
         person = self.memory.person
-        calibration = (
-            person["snapshot"].get("calibration")
-            if person is not None and person["type"] == PERCEPTION and at_ms < self.memory.expiry() else None
+        perception = (
+            person["snapshot"]
+            if person is not None and person["type"] == PERCEPTION and at_ms < self.memory.expiry() else {}
         )
+        expression = perception.get("expression", perception.get("facial_expression"))
+        timezone = self.db.execute("SELECT timezone FROM session_metadata WHERE session_id=?", (session_id,)).fetchone()
         return {
             **snapshot,
-            "calibration": calibration,
+            "config_profile": self.service.settings.config_profile,
+            "calibration": perception.get("calibration"),
+            "expression": expression if isinstance(expression, str) and expression.strip()
+            and expression != "unknown" and perception.get("expression_valid") is not False else None,
+            "facial_expression": perception.get("facial_expression") if perception.get("expression_valid") else None,
+            "interaction_mode": self.service.interaction_mode,
+            "local_hour": local_hour(at_ms, timezone[0] if timezone else self.service.zone_name),
+            "conversation_active": self.mode == "live" and self.service.voice_conversation.active is not None,
+            "device_environment": self.service.settings.environment_source == "device",
             "profile_version": profile.version if profile else None,
             "profile_entry_ids": [entry.entry_id for entry in profile.entries if entry.status == "active"] if profile else [],
             "profile_habitual_ms": profile.habitual_ms if profile else None,
@@ -214,11 +277,21 @@ class ServiceAgent(Agent):
     def record_decision(self, session_id, at_ms, candidate, result):
         decision_id = super().record_decision(session_id, at_ms, candidate, result)
         if decision_id is not None:
+            self.db.execute(
+                "UPDATE decisions SET interaction_mode=? WHERE decision_id=?",
+                (self.service.interaction_mode, decision_id),
+            )
             row = self.db.execute(DECISION_QUERY + " WHERE d.decision_id=?", (decision_id,)).fetchone()
             self.service.publish_decision(row)
+            if row["action"] == EXPLORATION:
+                self.service.publish_exploration(row, "asked")
         return decision_id
 
     def record_output(self, decision_id, at_ms, decision, result):
+        if decision.action == EXPLORATION:
+            # Publishing the question to the panel is itself an output.
+            super().record_output(decision_id, at_ms, decision, result)
+            return
         # Mark the output only after a board receipt confirms execution.
         result.outputs.append((decision_id, decision.action, decision.variant, decision.reason))
 
@@ -233,14 +306,30 @@ class StudyService:
         self.settings = settings
         self.model = model
         self.devices = Devices(self)
+        upstream = self.devices.camera_stream
+        self.camera_relay = CameraRelay(upstream, clock=store.clock)
         self.actions = Actions(self)
-        self.voice = Voice(self)
+        self.taps = TapPoller(self)
+        self.voice_commands = VoiceCommands(self)
+        effect = self.db.execute("SELECT preset FROM voice_effect_settings WHERE id=1").fetchone()
+        self.voice_effect = VoiceEffect(settings, effect["preset"] if effect else None)
+        self.voice_profiles = VoiceProfiles(self)
+        self.voice = ServiceVoice(self)
         self.voice_dialogue = VoiceDialogue(self)
+        self.voice_conversation = VoiceConversation(self)
         self.perception = PerceptionSupervisor(
             settings, store.clock, lambda status: store.add_stream("perception_status", status.model_dump()),
-            command=perception_command, camera_stream=self.devices.camera_stream,
+            publish_enrollment=lambda result: store.add_stream(
+                "enrollment_result", result.model_dump(exclude_none=True), ts_ms=result.at_ms,
+            ),
+            command=perception_command, camera_upstream=upstream,
+            camera_stream=local_camera_url(settings.port) if upstream else None,
         )
-        self.config = config or load_config()
+        standard_config = load_config()
+        self.config = config or standard_config
+        if settings.agent:
+            self.config = override_config(self.config, settings.agent)
+        self.config_differences = demo_config_differences(settings, self.config, standard_config)
         decision_model, self.decision_fallback_reason = load_decision_model(settings.decision_model_dir)
         fallback_encoding = fallback_defaults = None
         if decision_model is None:
@@ -251,6 +340,7 @@ class StudyService:
         self.decision_engine = DecisionEngine(
             self.config, decision_model, fallback_encoding=fallback_encoding, fallback_defaults=fallback_defaults,
         )
+        self.adapters = AdapterStore(store, self.decision_engine)
         self.zone_name, self.zone = local_zone(settings.timezone)
         if settings.personal_source == "file" and not settings.perception_file:
             raise ValueError("perception_file is required for the file source")
@@ -270,6 +360,7 @@ class StudyService:
                 self.register_session(current[0], self.store.clock())
             self.agent.rebuild(self.agent.stored_cursor())
         self.chat = Chat(self)
+        self.voice_conversation.recover()
         self.wake = VoiceWake(self)
         self.last_snapshot = None
         self.tick_error = None
@@ -281,13 +372,65 @@ class StudyService:
         session = self.agent.memory.session
         return session.id if session else None
 
+    @property
+    def interaction_mode(self) -> InteractionMode:
+        return self.db.execute("SELECT interaction_mode FROM interaction_settings WHERE id=1").fetchone()[0]
+
+    def set_interaction_mode(
+        self, mode: InteractionMode, *, source: InteractionModeSource, tap_cursor=None, tap_event: TapEvent | None = None,
+    ) -> InteractionModeResult:
+        payload = InteractionModeChange(interaction_mode=mode, source=source)
+        with self.store.transaction():
+            if tap_cursor is not None:
+                self.db.execute("UPDATE interaction_settings SET tap_boot_id=?,tap_seq=? WHERE id=1", tap_cursor)
+            changed = self.db.execute(
+                "UPDATE interaction_settings SET interaction_mode=? WHERE id=1 AND interaction_mode!=?", (mode, mode),
+            ).rowcount
+            if changed:
+                seq = self.store.add_stream("interaction_mode_changed", payload.model_dump())
+            else:
+                seq = self.store.latest_event_seq()
+            if tap_event is not None:
+                self.store.add_stream("tap", tap_event.model_dump(exclude_none=True), ts_ms=tap_event.ts_ms)
+        if changed:
+            if mode == "focus" and self.voice.decision_id is not None:
+                self.voice.cancel(self.voice.decision_id)
+            feedback = self.actions.interaction_feedback
+            self.actions.start_task(feedback(mode, announce=False) if mode == "buddy" and source == "voice" else feedback(mode))
+        return InteractionModeResult(interaction_mode=mode, source=source, changed=bool(changed), epoch=self.store.epoch, seq=seq)
+
+    def effect_status(self, seq=None):
+        return VoiceEffectStatus(preset=self.voice_effect.preset, epoch=self.store.epoch,
+                                 seq=self.store.latest_event_seq() if seq is None else seq)
+
+    def set_voice_effect(self, preset):
+        changed = self.voice_effect.preset != preset
+        try:
+            effect = VoiceEffect(self.settings, preset) if changed else self.voice_effect
+        except (ImportError, OSError):
+            raise DialogueUnavailable("voice_effect_unavailable") from None
+        with self.store.transaction():
+            self.db.execute("INSERT INTO voice_effect_settings VALUES(1,?) "
+                            "ON CONFLICT(id) DO UPDATE SET preset=excluded.preset", (preset,))
+            seq = self.store.add_stream("voice_effect_changed", {"preset": preset}) if changed else None
+        self.voice_effect = effect
+        return self.effect_status(seq)
+
     def register_session(self, session_id: str, cutoff_ms: int) -> None:
         if self.profile.version(session_id=session_id) is None:
             self.profile.freeze(session_id, cutoff_ms, self.decision_history(cutoff_ms))
         self.db.execute(
-            "INSERT OR IGNORE INTO session_metadata VALUES(?,?,?,?)",
-            (session_id, self.agent.mode, self.zone_name, self.config.version),
+            "INSERT INTO session_metadata(session_id,mode,timezone,config_version,config_profile,consolidation_min_minutes) "
+            "VALUES(?,?,?,?,?,?) ON CONFLICT(session_id) DO UPDATE SET config_profile='demo', "
+            "consolidation_min_minutes=excluded.consolidation_min_minutes WHERE excluded.config_profile='demo'",
+            (session_id, self.agent.mode, self.zone_name, self.config.version, self.settings.config_profile,
+             self.settings.consolidation_min_minutes),
         )
+        if not self.config.probes.count:
+            self.db.execute(
+                "UPDATE probes SET status='missed' WHERE session_id=? AND status IN ('scheduled','prompted')",
+                (session_id,),
+            )
 
     def decision_history(self, cutoff: int) -> dict:
         fields = self.settings.history_context_fields
@@ -296,7 +439,7 @@ class StudyService:
                 "SELECT session_id,started_ms,ended_ms FROM sessions WHERE ended_ms<=? AND data_origin='real'",
                 (cutoff,),
             )
-            if not self.store.simulated_session(row["session_id"]) and not self.store.replay_session(row["session_id"])
+            if self.store.personal_evidence_session(row["session_id"])
         }
         durations = [
             sum(end - start for start, end in phase_intervals(
@@ -309,7 +452,7 @@ class StudyService:
         if fields:
             for row in self.db.execute(
                 "SELECT f.session_id,f.response,d.snapshot FROM feedback f JOIN decisions d USING(decision_id) "
-                "WHERE f.ts_ms<=? AND f.response IN ('accept','wait')", (cutoff,),
+                "WHERE f.ts_ms<=? AND f.response IN ('accept','wait') AND d.action!='exploration'", (cutoff,),
             ):
                 if row["session_id"] not in real_sessions:
                     continue
@@ -477,6 +620,7 @@ class StudyService:
             session_id=self.session_id, started_ms=session.started_ms if session else None,
             phase=session.phase if session else None, note=row[0] if row else None,
             mode=self.agent.mode, profile_version=version, state=state, slots=self.slots(),
+            exploration_count=session.exploration_count if session else 0,
             pending_probes=[probe[0] for probe in self.db.execute(
                 "SELECT probe_id FROM probes WHERE session_id=? AND status='prompted' ORDER BY ordinal", (self.session_id,),
             )],
@@ -506,15 +650,21 @@ class StudyService:
                     item.update(slot=INPUT_SLOTS.get(previous["type"]), data_origin=previous["data_origin"],
                                 source_type=previous["transport"])
             sources[source] = SourceHealth(**item)
+        retrain_reasons = self.adapters.monitor()
+        interaction_mode, seq, last_change = self.store.interaction_snapshot()
         return Health(
-            mode=self.agent.mode, model_backend=self.model.backend, model=self.model.name,
+            epoch=self.store.epoch, seq=seq, now_ms=self.store.clock(),
+            mode=self.agent.mode, interaction_mode=interaction_mode, interaction_mode_last_change=last_change,
+            model_backend=self.model.backend, model=self.model.name,
             model_fallback_reason=self.model.fallback_reason, config_version=self.config.version,
+            config_profile=self.settings.config_profile, config_differences=self.config_differences,
             profile_version=self.profile.current_version().version, sources=sources, slots=self.slots(),
             tick_error=self.tick_error,
             decision_backend=self.decision_engine.backend, decision_model_version=self.decision_engine.version,
             decision_fallback_reason=self.decision_fallback_reason,
+            base_retrain_suggested=bool(retrain_reasons), base_retrain_reasons=retrain_reasons,
             signal_seconds=self.config.state.signal_seconds, valid_seconds=self.config.environment.valid_seconds,
-            latest_event_seq=self.store.latest_event_seq(),
+            latest_event_seq=seq,
             perception_status=perception.status, perception_reason=perception.reason,
             devices=device_states, voice=self.voice.health(),
         )
@@ -526,6 +676,7 @@ class StudyService:
         for decision_id, action, variant, _ in result.outputs:
             self.actions.dispatch(decision_id, action, variant)
         self.devices.flush_updates(now, self.devices.sync_local(now))
+        self.check_air_recovery(now)
         snapshot = self.snapshot()
         if snapshot != self.last_snapshot:
             self.store.add_stream("state", snapshot.model_dump(), session_id=self.session_id)
@@ -554,30 +705,79 @@ class StudyService:
             DECISION_QUERY + where + " ORDER BY d.ts_ms,d.rowid", (session_id,) if session_id else (),
         )]
 
-    def decision(self, decision_id: str) -> DecisionRecord | None:
+    def decision(self, decision_id: str, *, with_contributions=False) -> DecisionRecord | None:
         row = self.db.execute(DECISION_QUERY + " WHERE d.decision_id=?", (decision_id,)).fetchone()
-        return DecisionRecord.model_validate(decision_row(row)) if row else None
+        if row is None:
+            return None
+        details = decision_row(row)
+        if with_contributions and details.get("contributions") is None:
+            details["contributions"] = self.adapters.explain_saved(details)
+        return DecisionRecord.model_validate(details)
 
     def publish_decision(self, row) -> None:
         decision = DecisionRecord.model_validate(decision_row(row))
         self.store.add_stream("decision", decision.model_dump(), session_id=decision.session_id)
 
+    def publish_exploration(self, row, phase):
+        details = decision_row(row)["exploration"]
+        self.store.add_stream("exploration", {"decision_id": row["decision_id"], "phase": phase,
+                                             "exploration": details}, session_id=row["session_id"])
+
+    def answer_exploration(self, decision_id, answer):
+        decision = self.decision(decision_id)
+        if decision is None or decision.action != EXPLORATION:
+            raise ValueError("decision is not an exploration question")
+        self.feedback(
+            "wait" if answer == "no" else "accept", decision_id=decision_id, correct_state=None,
+            exploration_choice=None if answer == "no" else answer,
+        )
+        return self.decision(decision_id)
+
+    def answer_probe(self, probe_id, **answers):
+        now = self.store.clock()
+        row = self.db.execute("SELECT session_id FROM probes WHERE probe_id=?", (probe_id,)).fetchone()
+        snapshot = None
+        if row and row["session_id"] == self.session_id and answers.get("suitability") in ("yes", "no"):
+            snapshot = self.agent.decision_snapshot(now)
+        self.store.answer_probe(probe_id, now, adapter_snapshot=snapshot, **answers)
+
     def feedback(
         self, response: str, *, decision_id: str | None, correct_state: str | None, source="panel",
-        word_count=None, speech_ms=None,
+        word_count=None, speech_ms=None, exploration_choice=None,
     ) -> str:
         record_id = self.store.add_feedback(
             response, self.store.clock(), decision_id=decision_id, correct_state=correct_state, source=source,
             word_count=word_count, speech_ms=speech_ms,
+            exploration_choice=exploration_choice,
         )
         if response in ("accept", "wait") and decision_id:
             if source == "panel":
                 self.voice.cancel(decision_id)
             row = self.db.execute(DECISION_QUERY + " WHERE d.decision_id=?", (decision_id,)).fetchone()
             self.publish_decision(row)
+            if row["action"] == EXPLORATION:
+                phase = "needs_choice" if response == "accept" and row["exploration_choice"] is None else "answered"
+                self.publish_exploration(row, phase)
             if self.db.execute("SELECT 1 FROM session_records WHERE session_id=?", (row["session_id"],)).fetchone():
                 self.recalculate(row["session_id"])
         return record_id
+
+    def check_air_recovery(self, now):
+        if (self.agent.mode != "live" or self.voice_conversation.active is not None or self.voice.task is not None
+                or self.voice_dialogue.active is not None or self.actions.active_groups or self.actions.tasks):
+            return
+        reading = self.agent.memory.reading
+        if (not reading or reading["status"] != "valid" or not self.devices.environment_available(reading)
+                or now - reading["ts_ms"] > milliseconds(self.config.environment.valid_seconds)):
+            return
+        ppm = reading["co2_ppm"]
+        row = self.db.execute("UPDATE ventilation_followups SET recovered_ms=? WHERE decision_id=("
+                              "SELECT decision_id FROM ventilation_followups WHERE recovered_ms IS NULL "
+                              "AND accepted_ms>=? AND accepted_ms<? AND (?<800 OR baseline_ppm-?>=300) "
+                              "ORDER BY accepted_ms LIMIT 1) RETURNING decision_id",
+                              (now, now - 15 * 60_000, reading["ts_ms"], ppm, ppm)).fetchone()
+        if row is not None:
+            self.actions.air_fresh(row[0], ppm)
 
     def records(self, day: date) -> list[SessionRecord]:
         result = []
@@ -611,6 +811,7 @@ class StudyService:
             values["summary"] = json.loads(document)["summary"] if document else None
             values["contains_simulated_data"] = self.store.simulated_session(row["session_id"])
             values["contains_replay_data"] = self.store.replay_session(row["session_id"])
+            values["config_profile"] = "demo" if self.store.demo_session(row["session_id"]) else "standard"
             summaries.append(values)
         return summaries
 
@@ -661,11 +862,17 @@ class StudyService:
         record = self.recalculate(session_id)
         mode = "skipped"
         summary = ""
+        summary_en = None
         error_code = None
         elapsed = None
         proposals = []
-        if record.time.effective_ms >= round(self.settings.consolidation_min_minutes * 60_000):
-            summary = template(record)
+        minimum = self.db.execute(
+            "SELECT consolidation_min_minutes FROM session_metadata WHERE session_id=?", (session_id,),
+        ).fetchone()[0]
+        if minimum is None:
+            minimum = self.settings.consolidation_min_minutes
+        if record.time.effective_ms >= round(minimum * 60_000):
+            summary, summary_en = template(record)
             mode = "template"
             _, profile = self.profile.context(None)
             allowed = {session_id, *(item["event_id"] for item in self.store.session_events(session_id))}
@@ -674,7 +881,9 @@ class StudyService:
             )
             source["decisions"] = [
                 item.model_dump(
-                    mode="json", include={"decision_id", "ts_ms", "action", "variant", "emitted", "feedback", "feedback_ts_ms"},
+                    mode="json", include={
+                        "decision_id", "ts_ms", "action", "variant", "emitted", "feedback", "feedback_ts_ms", "exploration",
+                    },
                 )
                 for item in record.decisions if item.emitted
             ]
@@ -689,9 +898,11 @@ class StudyService:
                 )
                 elapsed = result.elapsed_ms
                 output = result.value
-                if not output.summary.strip() or len(output.summary) > 120:
+                if not output.summary.strip() or len(output.summary) > 120 or not output.summary_en.strip():
                     raise ModelError("invalid_summary")
-                summary, proposals, mode = output.summary, output.proposals, "model"
+                summary = output.summary
+                summary_en = limit_english(output.summary_en, SUMMARY_EN_MAX_WORDS, word_count) or summary_en
+                proposals, mode = output.proposals, "model"
             except (ModelError, ValidationError) as error:
                 error_code = error.code if isinstance(error, ModelError) else "invalid_output"
                 if isinstance(error, ModelError) and error.elapsed_ms is not None:
@@ -703,22 +914,32 @@ class StudyService:
         final = ConsolidationRecord(
             session_id=session_id, created_ms=self.store.clock(), effective_ms=record.time.effective_ms,
             statistics=ConsolidationStatistics(time=record.time, environment=record.environment),
-            summary=summary, method=mode, error=error_code, model_elapsed_ms=elapsed,
+            summary=summary, summary_en=summary_en, method=mode, error=error_code, model_elapsed_ms=elapsed,
             contains_simulated_data=record.contains_simulated_data,
             contains_replay_data=record.contains_replay_data,
+            config_profile=record.config_profile,
         )
         with self.store.transaction():
             if self.db.execute("SELECT 1 FROM session_summaries WHERE session_id=?", (session_id,)).fetchone():
                 return None
             self.db.execute("INSERT INTO session_summaries VALUES(?,?)", (session_id, final.model_dump_json()))
             for proposal in proposals:
+                payload = proposal.model_dump()
+                if proposal.text_en is not None:
+                    payload["text_en"] = limit_english(proposal.text_en, PROFILE_EN_MAX_CHARS)
                 self.profile.propose_in_transaction(
-                    proposal.model_dump(), "consolidation", allowed_evidence=allowed, session_id=session_id,
+                    payload, "consolidation", allowed_evidence=allowed, session_id=session_id,
                 )
             persist(self.store, recompute(self.store, session_id))
             self.store.add_stream("session_record", {"session_id": session_id, "summary": final.model_dump(mode="json")},
                                   session_id=session_id)
+            self.db.execute("INSERT OR IGNORE INTO adapter_pending VALUES(?)", (session_id,))
+        await self.update_adapter(session_id)
         return final
+
+    async def update_adapter(self, session_id):
+        await self.adapters.update(session_id)
+        self.db.execute("DELETE FROM adapter_pending WHERE session_id=?", (session_id,))
 
     async def fast_loop(self):
         while True:
@@ -735,6 +956,14 @@ class StudyService:
         while True:
             await self.pending_consolidation.wait()
             self.pending_consolidation.clear()
+            waiting = self.db.execute(
+                "SELECT session_id FROM adapter_pending JOIN sessions USING(session_id) ORDER BY ended_ms,sessions.rowid",
+            ).fetchall()
+            for row in waiting:
+                try:
+                    await self.update_adapter(row[0])
+                except Exception:
+                    LOG.exception("StudyMate personal adapter update failed")
             pending = self.db.execute(
                 "SELECT s.session_id FROM sessions s JOIN session_metadata m USING(session_id) "
                 "LEFT JOIN session_summaries ss USING(session_id) WHERE s.ended_ms IS NOT NULL "
@@ -751,14 +980,20 @@ class StudyService:
         self.actions.recover_pending()
         self.voice.start()
         self.voice_dialogue.start_service()
+        self.voice_profiles.start()
         self.wake.start()
         self.step(self.store.clock())
         self.tasks = [asyncio.create_task(loop()) for loop in (self.fast_loop, self.consolidation_loop)]
+        if self.devices.main.url and self.settings.main_action_token:
+            self.tasks.append(asyncio.create_task(self.taps.run()))
         self.devices.begin()
 
     async def close_streams(self):
+        await self.camera_relay.close()
         # Settle an active voice window before Uvicorn drains its HTTP connections.
         await self.wake.close()
+        await self.voice_conversation.close()
+        await self.voice_profiles.close()
         await self.voice_dialogue.close()
         await self.voice.close()
         if self.chat.active is not None:

@@ -98,13 +98,13 @@ class RealtimeConnection:
             raise RealtimeError("openai_realtime_request_failed")
         return event
 
-    async def configure(self, voice, instructions, tools=None, *, transcribe_input=True):
+    async def configure(self, voice, instructions, tools=None, *, transcribe_input=True, turn_detection=None):
         await self.send("session.update", session={
             "type": "realtime", "output_modalities": ["audio"], "instructions": instructions,
             "reasoning": {"effort": "low"},
             "audio": {
                 "input": {
-                    "format": PCM_FORMAT, "turn_detection": None,
+                    "format": PCM_FORMAT, "turn_detection": turn_detection,
                     **({"transcription": {"model": TRANSCRIBER, "languages": ["en"]}}
                        if tools is not None and transcribe_input else {}),
                 },
@@ -117,9 +117,11 @@ class RealtimeConnection:
 
     async def submit(self, pcm):
         for start in range(0, len(pcm), RATE // 5):
-            data = base64.b64encode(pcm[start:start + RATE // 5]).decode("ascii")
-            await self.send("input_audio_buffer.append", audio=data)
+            await self.append_audio(pcm[start:start + RATE // 5])
         await self.send("input_audio_buffer.commit")
+
+    async def append_audio(self, pcm):
+        await self.send("input_audio_buffer.append", audio=base64.b64encode(pcm).decode("ascii"))
 
     async def submit_text(self, text):
         await self.send("conversation.item.create", item={

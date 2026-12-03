@@ -1,5 +1,6 @@
 import { useState, type KeyboardEvent, type ReactNode } from "react";
 import { duration, fullTime, shortTime, ago } from "../lib/time";
+import { DEMO_RECORD_TITLE, DEMO_TEXT } from "../lib/demo";
 
 export function Time({ ms, now, relative }: { ms: number | null | undefined; now?: number; relative?: boolean }) {
   if (ms === null || ms === undefined) return <span className="muted">—</span>;
@@ -18,6 +19,22 @@ export function SimBadge({ title = "数据来自模拟器" }: { title?: string }
 /** Same weight as 「模拟」 in its own colour: the current picture comes from a replayed file (state.perception.replay). */
 export function ReplayBadge({ title = "当前画面来自文件回放" }: { title?: string }) {
   return <Badge tone="replay" title={title}>回放</Badge>;
+}
+
+/** Ran with the demo configuration (`config_profile: "demo"`): a quiet ink colour, unlike the warnings and data marks. */
+export function DemoBadge({ title = DEMO_RECORD_TITLE }: { title?: string }) {
+  return <Badge tone="demo" title={title}>{DEMO_TEXT}</Badge>;
+}
+
+/** Two sliders, drawn at the badge's text size; marks the demo configuration in the status bar. */
+export function TuneIcon({ size = 12 }: { size?: number }) {
+  return (
+    <svg width={size} height={size} viewBox="0 0 12 12" fill="none" stroke="currentColor" strokeWidth="1.3" strokeLinecap="round" aria-hidden>
+      <path d="M1.5 3.5h9M1.5 8.5h9" />
+      <circle cx="4" cy="3.5" r="1.4" fill="var(--demo-soft)" />
+      <circle cx="8" cy="8.5" r="1.4" fill="var(--demo-soft)" />
+    </svg>
+  );
 }
 
 export const REPLAY_DATA_TITLE = "本段含回放数据：本段会话的累计输入里混入过回放，不代表这一条的画面来自回放";
