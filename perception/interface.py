@@ -46,6 +46,9 @@ class StatePublisher:
             return False
 
     def close(self):
+        self.publish_unavailable("session_ended")
+
+    def publish_unavailable(self, reason):
         self.publish({
             "schema_version": 1,
             "source": "studymate_perception",
@@ -60,7 +63,7 @@ class StatePublisher:
             "computer_signal_valid": False,
             "recent_input": None,
             "idle_seconds": None,
-            "reason": "session_ended",
+            "reason": reason,
             "expression_valid": False,
             "facial_expression": "unknown",
             "robot_expression_hint": "standby",

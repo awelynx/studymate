@@ -7,8 +7,8 @@ from types import SimpleNamespace
 import cv2
 import numpy as np
 
-from perception.camera import Camera
-from perception.classifier import ActivityClassifier
+from perception.camera import Camera, MJPEGCamera
+from perception.classifier import PROFILE_PATH, ActivityClassifier
 from perception.computer_activity import ComputerActivityMonitor
 from perception.evaluate import EvaluationRecorder
 from perception.expression import ExpressionDetector
@@ -181,31 +181,103 @@ class TargetPoseTracker:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--camera", type=int, default=0)
+    parser.add_argument("--camera-url", type=str, default=None)
     args = parser.parse_args()
 
-    camera = Camera(camera_id=args.camera)
+    if args.camera_url:
+        camera = MJPEGCamera(args.camera_url)
+    else:
+        camera = Camera(camera_id=args.camera)
     detector = VisionDetector(num_poses=3)
     verifier = TargetVerifier()
     tracker = TargetPoseTracker()
     extractor = FeatureExtractor()
     computer = ComputerActivityMonitor()
-    classifier = ActivityClassifier()
-    vision_baseline = ActivityClassifier()
+    profile_path = PROFILE_PATH
+    if args.camera_url:
+        profile_path = PROFILE_PATH.with_name("target_calibration_xiao.json")
+    classifier = ActivityClassifier(profile_path=profile_path)
+    vision_baseline = ActivityClassifier(profile_path=profile_path)
     recorder = EvaluationRecorder()
     smoother = ActivitySmoother()
     publisher = StatePublisher()
     expression_detector = ExpressionDetector()
 
     last_print = 0
+    camera_lost = False
 
     try:
+        publisher.publish_unavailable("camera_starting")
         camera.open()
 
         while True:
-            success, frame = camera.read()
+            if args.camera_url:
+                success, frame = camera.read(timeout=1.5)
+            else:
+                success, frame = camera.read()
 
             if not success:
-                break
+                publisher.publish_unavailable(
+                    "camera_unavailable"
+                )
+
+                if not args.camera_url:
+                    break
+
+                if not camera_lost:
+                    print("Camera disconnected")
+
+                    extractor.reset()
+                    tracker.reset()
+                    classifier.reset()
+                    smoother.reset()
+                    vision_baseline.reset()
+                    expression_detector.reset()
+                    recorder.cancel()
+
+                    camera_lost = True
+
+                import numpy as np
+
+                offline_display = np.zeros(
+                    (480, 640, 3),
+                    dtype=np.uint8
+                )
+
+                cv2.putText(
+                    offline_display,
+                    "Camera unavailable",
+                    (30, 200),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.9,
+                    (0, 165, 255),
+                    2,
+                )
+
+                cv2.putText(
+                    offline_display,
+                    "Waiting for a fresh frame... Q: Quit",
+                    (30, 250),
+                    cv2.FONT_HERSHEY_SIMPLEX,
+                    0.6,
+                    (255, 255, 255),
+                    1,
+                )
+
+                cv2.imshow(
+                    "StudyMate Target Pose",
+                    offline_display
+                )
+
+                if cv2.waitKey(1) & 0xFF == ord("q"):
+                    break
+
+                continue
+
+            if camera_lost:
+                print("Camera recovered")
+                camera_lost = False
+                last_print = 0
 
             start = time.perf_counter()
 
@@ -330,6 +402,9 @@ def main():
                     (0, 255, 0),
                     2,
                 )
+
+            if args.camera_url:
+                display = cv2.resize(display, (640, 480))
 
             lines = [
                 f"Identity: {identity['status']}",

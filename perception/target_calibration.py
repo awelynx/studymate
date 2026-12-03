@@ -8,7 +8,7 @@ from types import SimpleNamespace
 
 import cv2
 
-from perception.camera import Camera
+from perception.camera import Camera, MJPEGCamera
 from perception.vision import VisionDetector
 from perception.features import FeatureExtractor
 from perception.identity import TargetVerifier
@@ -268,9 +268,16 @@ def main():
         "--camera", type=int, default=0
     )
 
+    parser.add_argument("--camera-url", type=str, default=None)
     args = parser.parse_args()
+    profile_path = PROFILE_PATH
+    if args.camera_url:
+        profile_path = PROFILE_PATH.with_name("target_calibration_xiao.json")
 
-    camera = Camera(camera_id=args.camera)
+    if args.camera_url:
+        camera = MJPEGCamera(args.camera_url)
+    else:
+        camera = Camera(camera_id=args.camera)
     detector = VisionDetector(num_poses=3)
     verifier = TargetVerifier()
     tracker = TargetPoseTracker()
@@ -372,13 +379,13 @@ def main():
 
             return
 
-        PROFILE_PATH.write_text(
+        profile_path.write_text(
             json.dumps(profile, indent=2),
             encoding="utf-8",
         )
 
         print("Calibration completed!")
-        print(f"Profile saved to: {PROFILE_PATH}")
+        print(f"Profile saved to: {profile_path}")
 
     except KeyboardInterrupt:
         print("Calibration cancelled.")

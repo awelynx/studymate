@@ -4,9 +4,11 @@ import time
 
 import cv2
 
+from perception.mjpeg_camera import MJPEGCamera
+
 
 class Camera:
-    """Camera input module for StudyMate."""
+    """Local camera input module for StudyMate."""
 
     def __init__(self, camera_id=0, width=640, height=480):
         self.camera_id = camera_id
@@ -41,9 +43,15 @@ class Camera:
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--camera", type=int, default=0)
+
+    parser.add_argument("--camera-url", type=str, default=None)
+
     args = parser.parse_args()
 
-    camera = Camera(camera_id=args.camera)
+    if args.camera_url:
+        camera = MJPEGCamera(args.camera_url)
+    else:
+        camera = Camera(camera_id=args.camera)
     previous_time = time.perf_counter()
 
     try:

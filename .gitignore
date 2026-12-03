@@ -11,5 +11,20 @@ perception/state.json
 perception/state.tmp
 perception/calibration_profile.json
 perception/target_calibration_profile.json
+perception/target_calibration_xiao.json
 perception/evaluation_logs/
 perception/models/
+# ESP32 firmware and flash backups
+/*.bin
+
+# Camera test images
+/camera_test.jpg
+/wifi_camera_test.jpg
+
+# Temporary development scripts
+/patch_camera.py
+/patch_disconnect.py
+
+# Temporary interface test
+/perception/test_state.json
+/perception/test_state.tmp
