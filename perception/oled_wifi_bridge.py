@@ -115,7 +115,55 @@ class OLEDController:
         self.session.close()
 
 
-def read_expression():
+class ExpressionSelection:
+    def __init__(self):
+        self.reset()
+
+    def reset(self):
+        self.previous = {}
+        self.source = None
+
+    def update(self, face, activity):
+        candidates = {"activity": activity, "face": face}
+        changed = [
+            source for source, expression in candidates.items()
+            if expression is not None and expression != self.previous.get(source)
+        ]
+        if changed and self.source not in changed:
+            self.source = changed[0]
+        elif not changed and candidates.get(self.source) is None:
+            self.source = next(
+                (source for source, expression in candidates.items() if expression is not None),
+                None,
+            )
+        self.previous = candidates
+        return candidates.get(self.source) or "standby"
+
+
+def read_expression(selection=None):
+    if selection is None:
+        selection = ExpressionSelection()
+    state = read_online_state()
+    if state is None:
+        selection.reset()
+        return None
+
+    hint = state.get("robot_expression_hint")
+    facial_expression = state.get("facial_expression")
+    face = None
+    if state.get("expression_valid") is True and facial_expression in (
+        "neutral", "smile", "brow_furrow", "mouth_open",
+    ) and isinstance(hint, str):
+        face = EXPRESSION_MAP.get(hint)
+
+    activity = None
+    if state.get("decision_ready") is True and state.get("transition_pending") is False:
+        activity = ACTIVITY_MAP.get(state["activity"])
+
+    return selection.update(face, activity)
+
+
+def read_online_state():
 
     try:
         state = json.loads(
@@ -143,24 +191,9 @@ def read_expression():
             return None
 
         hint = state.get("robot_expression_hint")
-        facial_expression = state.get("facial_expression")
-
-        # Facial expressions take priority.
-        if state.get("expression_valid") is True and facial_expression in (
-            "neutral", "smile", "brow_furrow", "mouth_open",
-        ):
-            expression = EXPRESSION_MAP.get(hint)
-            if expression is not None:
-                return expression
-
-        # Otherwise, respond to stable study activity.
-        if state.get("decision_ready") is True and state.get("transition_pending") is False:
-            expression = ACTIVITY_MAP.get(activity)
-            if expression is not None:
-                return expression
-
-        # A fresh, online state with no usable prediction actively requests standby.
-        return "standby"
+        if activity == "unknown" and hint == "standby":
+            return None
+        return state
 
     except (
         OSError,
@@ -210,27 +243,33 @@ def main():
         print("Waiting for perception state...")
 
         last_expression = None
+        last_attempted_expression = None
         last_attempt = 0.0
         last_success = 0.0
         refresh_interval = 5.0
+        selection = ExpressionSelection()
 
         while True:
 
-            expression = read_expression()
+            expression = read_expression(selection)
             now = time.monotonic()
 
             if expression is None:
                 last_expression = None
+                last_attempted_expression = None
 
             elif (
                 (
                     expression != last_expression
                     or now - last_success >= refresh_interval
                 )
-                and now - last_attempt >= 1
+                and now - last_attempt >= (
+                    0.15 if expression != last_attempted_expression else 1.0
+                )
             ):
 
                 last_attempt = now
+                last_attempted_expression = expression
 
                 try:
                     result = oled.send(expression, priority=True)
@@ -251,7 +290,7 @@ def main():
 
                     print("OLED connection error:", e)
 
-            time.sleep(0.5)
+            time.sleep(0.15)
 
     except KeyboardInterrupt:
         print("OLED bridge stopped")

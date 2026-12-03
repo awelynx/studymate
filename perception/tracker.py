@@ -212,9 +212,10 @@ def main():
     recorder = EvaluationRecorder(args.eval_mode, args.eval_duration, args.eval_prep)
     smoother = ActivitySmoother()
     publisher = StatePublisher()
-    expression_detector = ExpressionDetector()
+    expression_detector = ExpressionDetector(hold_seconds=0.2)
 
     last_print = 0
+    last_publish = 0
     camera_lost = False
 
     try:
@@ -289,6 +290,7 @@ def main():
                 print("Camera recovered")
                 camera_lost = False
                 last_print = 0
+                last_publish = 0
 
             start = time.perf_counter()
 
@@ -368,7 +370,9 @@ def main():
             now = time.monotonic()
             recorder.finish_if_due(now)
 
-            if now - last_print >= 1:
+            should_print = now - last_print >= 1
+            should_publish = now - last_publish >= 0.25
+            if should_print or should_publish:
                 state = publisher.build_state(
                     prediction=prediction,
                     stable_prediction=stable_prediction,
@@ -384,7 +388,20 @@ def main():
                         else expression_result["robot_expression_hint"]
                     ),
                 })
-                publisher.publish(state)
+                published_state = state
+                if state["activity"] == "away":
+                    published_state = {
+                        **state,
+                        "activity": "unknown",
+                        "decision_ready": False,
+                    }
+                if state["raw_activity"] == "away":
+                    published_state = {**published_state, "raw_activity": "unknown"}
+            if should_publish:
+                publisher.publish(published_state)
+                last_publish = now
+
+            if should_print:
                 print(json.dumps(output))
                 if verifier.enrolled:
                     recorder.record(
@@ -423,8 +440,8 @@ def main():
             lines = [
                 f"Identity: {identity['status']}",
                 f"Target: {target_status}",
-                f"Raw: {prediction['activity']}",
-                f"Stable: {stable_prediction['activity']}",
+                f"Raw: {'unknown' if prediction['activity'] == 'away' else prediction['activity']}",
+                f"Stable: {'unknown' if stable_prediction['activity'] == 'away' else stable_prediction['activity']}",
                 f"Expression: {expression_result['facial_expression']}",
                 f"Robot: {expression_result['robot_expression_hint']}",
                 f"Vision Only: {vision_prediction['activity']}",

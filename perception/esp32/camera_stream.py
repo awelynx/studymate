@@ -42,6 +42,19 @@ def connect_wifi():
 
 
 
+def open_listener(wlan):
+    server = socket.socket()
+    try:
+        server.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+        server.bind((wlan.ifconfig()[0], PORT))
+        server.listen(1)
+        server.settimeout(2)
+    except OSError:
+        server.close()
+        raise
+    return server
+
+
 def main():
     wlan = connect_wifi()
 
@@ -59,14 +72,7 @@ def main():
         quality=70
     )
 
-    server = socket.socket()
-    server.setsockopt(
-        socket.SOL_SOCKET,
-        socket.SO_REUSEADDR, 1
-    )
-    server.bind((wlan.ifconfig()[0], PORT))
-    server.listen(1)
-    server.settimeout(2)
+    server = open_listener(wlan)
 
     print("MJPEG server ready")
     print("URL: http://%s:%d/stream" %
@@ -79,11 +85,26 @@ def main():
             time.ticks_ms(), started
         ) < 1800000:
 
+            if server is None:
+                try:
+                    wlan = connect_wifi()
+                    server = open_listener(wlan)
+                    print("MJPEG listener recovered:", wlan.ifconfig()[0])
+                except (OSError, RuntimeError) as e:
+                    print("MJPEG listener recovery failed:", e)
+                    time.sleep_ms(1000)
+                    continue
+
             try:
                 client, addr = server.accept()
 
             except OSError as e:
                 if e.args[0] in (11, 110, 116):
+                    continue
+                if e.args[0] == 128:
+                    print("MJPEG listener disconnected; reopening")
+                    server.close()
+                    server = None
                     continue
                 raise
 
@@ -170,7 +191,8 @@ def main():
                 client.close()
 
     finally:
-        server.close()
+        if server is not None:
+            server.close()
         wlan.disconnect()
         wlan.active(False)
         print("MJPEG server stopped")
