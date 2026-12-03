@@ -133,27 +133,34 @@ def read_expression():
         if not 0 <= age <= 3:
             return None
 
-        if not state.get("online"):
+        if state.get("online") is not True:
             return None
 
-        if state.get("activity") == "away":
+        activity = state.get("activity")
+        if activity == "away":
+            return None
+        if activity != "unknown" and activity not in ACTIVITY_MAP:
             return None
 
         hint = state.get("robot_expression_hint")
-        activity = state.get("activity")
-        expression_valid = state.get("expression_valid")
+        facial_expression = state.get("facial_expression")
 
         # Facial expressions take priority.
-        if expression_valid and hint in ("happy", "supportive", "surprised"):
-            return EXPRESSION_MAP.get(hint)
+        if state.get("expression_valid") is True and facial_expression in (
+            "neutral", "smile", "brow_furrow", "mouth_open",
+        ):
+            expression = EXPRESSION_MAP.get(hint)
+            if expression is not None:
+                return expression
 
         # Otherwise, respond to stable study activity.
-        if state.get("decision_ready") and not state.get("transition_pending"):
+        if state.get("decision_ready") is True and state.get("transition_pending") is False:
             expression = ACTIVITY_MAP.get(activity)
             if expression is not None:
                 return expression
 
-        return EXPRESSION_MAP.get(hint) if expression_valid else None
+        # A fresh, online state with no usable prediction actively requests standby.
+        return "standby"
 
     except (
         OSError,
